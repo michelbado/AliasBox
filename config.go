@@ -65,7 +65,7 @@ func envBool(k string, def bool) bool {
 func loadConfig() (*Config, error) {
 	c := &Config{
 		DataDir:          env("DATA", "/var/lib/aliasbox"),
-		HTTPAddr:         env("HTTP_ADDR", "127.0.0.1:8080"),
+		HTTPAddr:         env("HTTP_ADDR", "0.0.0.0:8080"),
 		Hostname:         env("HOSTNAME", "aliasbox.local"),
 		MapAddr:          env("MAP_ADDR", "127.0.0.1:9001"),
 		PolicyAddr:       env("POLICY_ADDR", "127.0.0.1:9002"),
