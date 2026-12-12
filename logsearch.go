@@ -250,8 +250,11 @@ func (a *App) maskLine(s string) string {
 		e := strings.TrimRight(tok, ".:!?'`")
 		tail := tok[len(e):]
 		_, d, ok := splitAddr(e)
+		// A token may stay readable only if it is ONE address (a single "@"): in "real@gmail.com@our.domain" the
+		// last domain is ours but the front part is not, so such tokens are always masked.
+		one := strings.Count(e, "@") == 1
 		isSender := strings.HasSuffix(s[:m[0]], "from=<")
-		if isSender || (ok && (a.cfg.ownsDomain(d) || d == discardDomain)) {
+		if one && (isSender || (ok && (a.cfg.ownsDomain(d) || d == discardDomain))) {
 			b.WriteString(e)
 		} else {
 			b.WriteString(maskEmail(e))

@@ -383,3 +383,26 @@ func TestQueueViewMasksNonASCIIDelayReasonsForRolesWithoutReveal(t *testing.T) {
 		t.Errorf("a role with reveal must still see the real address: %s", got)
 	}
 }
+
+// A token with several "@" must not be left readable just because its LAST domain is ours or it follows "from=<"
+// (automated review of C-052).
+func TestMaskLineMasksTokensWithSeveralAtSignsEvenWhenTheLastDomainIsOurs(t *testing.T) {
+	a := newTestApp(t)
+	a.cfg.Domains = []string{"notify.maskdomain.local"}
+	for _, line := range []string{
+		"to=<real1@gmail.com@notify.maskdomain.local> status=bounced",
+		"rejected real1@gmail.com@notify.maskdomain.local: no such user",
+		"from=<real1@gmail.com@platform.example> size=100",
+		"to=<real1@gmail.com@dropped@discard.aliasbox.invalid>",
+	} {
+		got := a.maskLine(line)
+		if strings.Contains(got, "real1") || strings.Contains(got, "eal1") || !strings.Contains(got, "***") {
+			t.Errorf("real address left readable:\n  in : %s\n  out: %s", line, got)
+		}
+	}
+	// single-address tokens on our domains and the sender stay readable
+	got := a.maskLine("from=<alerts@platform.example> orig_to=<mask1@notify.maskdomain.local>")
+	if !strings.Contains(got, "alerts@platform.example") || !strings.Contains(got, "mask1@notify.maskdomain.local") {
+		t.Errorf("single-address tokens must stay readable: %s", got)
+	}
+}
