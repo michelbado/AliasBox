@@ -608,7 +608,7 @@ func TestPostfixConfigDoesNotRewriteNotificationSenders(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("config script failed: %v\n%s", err, out)
 	}
-	out, _ := exec.Command(postconf, "-c", dir, "-h", "sender_canonical_maps").Output()
+	out, _ := exec.Command(postconf, "-c", dir, "-xh", "sender_canonical_maps").Output()
 	table := strings.TrimSpace(string(out))
 	if table == "" {
 		t.Fatal("sender_canonical_maps is empty")
@@ -619,6 +619,8 @@ func TestPostfixConfigDoesNotRewriteNotificationSenders(t *testing.T) {
 		{`""`, ""}, // null sender: notifications
 		{"MAILER-DAEMON@mx.example.test", ""},
 		{"double-bounce@mx.example.test", ""},
+		{"MAILER-DAEMON@mx.example.test.evil.test", "bounce@example.test"}, // look-alikes are still rewritten
+		{"MAILER-DAEMON@other.test", "bounce@example.test"},
 	} {
 		got, _ := exec.Command(postmap, "-c", dir, "-q", c.key, table).Output()
 		if strings.TrimSpace(string(got)) != c.want {

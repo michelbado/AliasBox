@@ -143,9 +143,14 @@ apply "smtpd_client_restrictions=check_policy_service inet:$POL" \
       "smtpd_policy_service_default_action=451 4.3.5 policy service unavailable"
 
 # --- delivery: everything leaves through the relay; only the ENVELOPE sender is rewritten ---
+# Postfix's own senders (null sender, MAILER-DAEMON/double-bounce at this host) are never rewritten (C-066);
+# the host name is matched exactly so a platform cannot opt out of the rewrite with a look-alike sender, and
+# smtpd refuses those two senders from the network. "$$" is a literal "$" in main.cf.
+HOST_RE=$(printf '%s' "$ALIASBOX_HOSTNAME" | sed 's/[.]/\\./g')
 apply "relayhost=$RELAYHOST" \
       "sender_canonical_classes=envelope_sender" \
-      "sender_canonical_maps=regexp:{ { !/^(\"\"|MAILER-DAEMON@|double-bounce@)/ $ALIASBOX_ENVELOPE_FROM } }" \
+      "sender_canonical_maps=regexp:{ { !/^(\"\"|(MAILER-DAEMON|double-bounce)@$HOST_RE)\$\$/ $ALIASBOX_ENVELOPE_FROM } }" \
+      "smtpd_sender_restrictions=check_sender_access regexp:{ { /^(MAILER-DAEMON|double-bounce)@$HOST_RE\$\$/i REJECT 5.7.1 reserved sender } }" \
       "smtp_tls_security_level=$RELAY_TLS" \
       "smtp_tls_CAfile=${ALIASBOX_RELAY_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}" \
       "smtp_tls_wrappermode=$WRAPPER" \

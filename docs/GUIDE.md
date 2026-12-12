@@ -55,7 +55,7 @@ AliasBox is **not** an open relay: only configured source IPs may send, only to 
 
 **Masking and routing**: many masks per client, many real addresses per mask, a second masking domain, per-mask and per-client disable
 (accepted and dropped silently, logged), unknown alias refused, destinations on our own domains refused (mail loops).
-Only the envelope sender is rewritten (to `ALIASBOX_ENVELOPE_FROM`); headers are untouched. Postfix's own senders (the null sender of bounce notifications, `MAILER-DAEMON`, `double-bounce`) are deliberately **not** rewritten: if they were, a notification the relay refuses would create a new notification, and a relay that refuses everything (exhausted quota, suspended account) would turn each mail into an endless chain of bounces.
+Only the envelope sender is rewritten (to `ALIASBOX_ENVELOPE_FROM`); headers are untouched. Postfix's own senders (the null sender of bounce notifications, `MAILER-DAEMON`, `double-bounce`) (at this host's exact name) are deliberately **not** rewritten, and SMTP clients cannot use the last two as their sender (refused with 5.7.1): if they were, a notification the relay refuses would create a new notification, and a relay that refuses everything (exhausted quota, suspended account) would turn each mail into an endless chain of bounces.
 
 **Administration**: web UI and REST API for clients, masked addresses, destinations, users, allowed sender IPs (*Sources*), API keys.
 Search plus paging instead of listing (1M+ rows stay at 1-100 ms); bulk import of up to 5,000 clients per call.
