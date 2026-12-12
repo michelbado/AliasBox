@@ -26,6 +26,7 @@ if [ ! -f /etc/aliasbox/aliasbox.env ]; then
 fi
 
 # 4. service files
+install -o root -g root -m 755 deploy/aliasbox-queue /usr/local/sbin/aliasbox-queue   # the only command sudo lets the service run
 install -m 440 deploy/aliasbox.sudoers /etc/sudoers.d/aliasbox
 visudo -cf /etc/sudoers.d/aliasbox >/dev/null || { rm -f /etc/sudoers.d/aliasbox; echo "sudoers file invalid"; exit 1; }
 install -m 644 deploy/aliasbox.service deploy/aliasbox-logs.service deploy/aliasbox-logs.timer /etc/systemd/system/

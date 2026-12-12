@@ -36,7 +36,7 @@ SMTP relay (SMTP2GO). Replies are not handled: the platform sets a `Reply-To` th
 | **ripgrep** (`rg`) | Fast log search over 60+ days; a built-in Go scanner is the fallback. | spawned by AliasBox |
 | **SMTP2GO** (or any SMTP relay) | Delivers to the real inboxes. | external |
 | **systemd timer** `aliasbox-logs.timer` | Runs `postfix logrotate` daily at 00:00:05. | systemd |
-| **sudo rule** `/etc/sudoers.d/aliasbox` | Lets the service user run only `postqueue -j`, `postqueue -i <id>`, `postsuper -d <id>`, `postsuper -d -` to show and cancel queued mail. | sudo |
+| **sudo rule** `/etc/sudoers.d/aliasbox` + helper `/usr/local/sbin/aliasbox-queue` | The service user may run only that root-owned helper through sudo. The helper accepts exactly four forms (`list`, `retry <id>`, `delete <id>`, `delete-stdin`), validates every argument and then runs `postqueue -j`, `postqueue -i <id>`, `postsuper -d <id>` or `postsuper -d -`. No other option (for example `-c`) can reach Postfix's root-run tools. | sudo |
 
 AliasBox is **not** an open relay: only configured source IPs may send, only to configured masking domains.
 
@@ -149,7 +149,7 @@ crit < 5% or 1 GB. Host CPU, memory, network and disk IOPS are not collected: ru
 | `RELAY_CONCURRENCY`, `RELAY_RATE_DELAY`, `QUEUE_LIFETIME`, `MAX_MSG_BYTES` | 20, none, `1d`, 25 MB | Throughput and queue limits (Postfix). |
 | `LOG_DIR`, `MAIL_LOG` | `/var/log/aliasbox`, `/var/log/postfix/mail.log` | Log locations. |
 | `RETAIN_DAYS`, `COMPRESS_AFTER_DAYS`, `SEARCH_TIMEOUT`, `SEARCH_BIN` | 90, 3, 45 s, `rg` | Retention, compression, search limits. |
-| `POSTFIX_SUDO`, `POSTFIX_CONFIG_DIR` | `false`, empty | Run Postfix tools through `sudo -n` (true in production); `-c` for private instances. |
+| `POSTFIX_SUDO`, `POSTFIX_CONFIG_DIR` | `false`, empty | Run Postfix tools through `sudo -n` and the helper (true in production); `-c` is for private test instances and is never sent through sudo. |
 | `MASTER_KEY` | `DATA/master.key` | Base64 of 32 bytes. |
 
 Annotated example: `deploy/aliasbox.env.example`.

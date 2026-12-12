@@ -1,0 +1,51 @@
+#!/bin/sh
+# Root-owned helper: the ONLY thing the aliasbox service user may run through sudo (see aliasbox.sudoers).
+# It accepts exactly four forms and refuses everything else, so the service can show, retry and delete queued mail
+# but cannot hand Postfix's root-run tools any other option (for example "-c <config dir>", which would make
+# them read an attacker's Postfix configuration).
+#
+#   aliasbox-queue list                 postqueue -j
+#   aliasbox-queue retry <queue-id>     postqueue -i <queue-id>
+#   aliasbox-queue delete <queue-id>    postsuper -d <queue-id>
+#   aliasbox-queue delete-stdin         postsuper -d -        (queue ids on stdin, one per line)
+#
+# A queue id is 6-20 letters/digits. Install: root:root, mode 0755, /usr/local/sbin/aliasbox-queue.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+unset ENV BASH_ENV IFS CDPATH LD_PRELOAD LD_LIBRARY_PATH
+
+valid_id() {
+	case "$1" in
+	"" | *[!0-9A-Za-z]*) return 1 ;;
+	esac
+	[ "${#1}" -ge 6 ] && [ "${#1}" -le 20 ]
+}
+
+case "$1" in
+list)
+	[ $# -eq 1 ] || exit 64
+	exec /usr/sbin/postqueue -j
+	;;
+retry)
+	[ $# -eq 2 ] && valid_id "$2" || exit 64
+	exec /usr/sbin/postqueue -i "$2"
+	;;
+delete)
+	[ $# -eq 2 ] && valid_id "$2" || exit 64
+	exec /usr/sbin/postsuper -d "$2"
+	;;
+delete-stdin)
+	[ $# -eq 1 ] || exit 64
+	ids=""
+	while IFS= read -r line || [ -n "$line" ]; do
+		valid_id "$line" || exit 64 # one bad line refuses everything; nothing has been deleted yet
+		ids="$ids$line
+"
+	done
+	[ -n "$ids" ] || exit 64
+	printf '%s' "$ids" | /usr/sbin/postsuper -d -
+	;;
+*)
+	exit 64
+	;;
+esac

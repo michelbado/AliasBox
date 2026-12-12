@@ -35,11 +35,34 @@ type qEntry struct {
 	Recipients  []qRecipient `json:"recipients"`
 }
 
-func (a *App) pfCmd(ctx context.Context, prog string, args ...string) *exec.Cmd {
-	var argv []string
-	if a.cfg.PostfixSudo {
-		argv = append(argv, "sudo", "-n")
+// queueHelper is the root-owned wrapper sudo is allowed to run (deploy/aliasbox-queue). It accepts four exact forms;
+// the service never passes Postfix's root-run tools any other option through sudo.
+const queueHelper = "/usr/local/sbin/aliasbox-queue"
+
+// helperArgs maps the Postfix commands this service uses onto the helper's verbs (ok=false: not allowed).
+func helperArgs(prog string, args []string) ([]string, bool) {
+	switch {
+	case prog == "postqueue" && len(args) == 1 && args[0] == "-j":
+		return []string{"list"}, true
+	case prog == "postqueue" && len(args) == 2 && args[0] == "-i" && queueIDRe.MatchString(args[1]):
+		return []string{"retry", args[1]}, true
+	case prog == "postsuper" && len(args) == 2 && args[0] == "-d" && args[1] == "-":
+		return []string{"delete-stdin"}, true
+	case prog == "postsuper" && len(args) == 2 && args[0] == "-d" && queueIDRe.MatchString(args[1]):
+		return []string{"delete", args[1]}, true
 	}
+	return nil, false
+}
+
+func (a *App) pfCmd(ctx context.Context, prog string, args ...string) *exec.Cmd {
+	if a.cfg.PostfixSudo {
+		if h, ok := helperArgs(prog, args); ok {
+			return exec.CommandContext(ctx, "sudo", append([]string{"-n", queueHelper}, h...)...)
+		}
+		// not one of the four allowed operations: never send it to sudo (the call fails instead of escalating)
+		return exec.CommandContext(ctx, "/bin/false")
+	}
+	var argv []string
 	if path, err := exec.LookPath(prog); err == nil {
 		prog = path
 	} else {
