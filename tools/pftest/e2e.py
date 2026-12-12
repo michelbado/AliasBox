@@ -176,6 +176,35 @@ try:
     check("health probes the implicit-TLS listener", hc.get("postfix_smtps", {}).get("status") == "ok", hc.get("postfix_smtps"))
     check("health flags an inbound SMTP certificate that expires within days (the test certificate lives 2 days)", hc.get("smtp_cert", {}).get("status") == "crit" and "expires in" in hc.get("smtp_cert", {}).get("detail", ""), hc.get("smtp_cert"))
 
+    # --- Certificates page: replace the inbound SMTP certificate from an upload (real Postfix reload), then roll back
+    def served_fp(starttls_port=None):
+        a = ["openssl", "s_client", "-connect", f"127.0.0.1:{starttls_port or SMTPS}", "-servername", "mx.test.local"] + (["-starttls", "smtp"] if starttls_port else [])
+        out = sh(*a, input="QUIT\n").stdout
+        crt = re.search(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", out, re.S)
+        r = sh("openssl", "x509", "-noout", "-fingerprint", "-sha256", input=crt.group(0) if crt else "")
+        return r.stdout.strip().split("=")[-1]
+    fp_old = served_fp()
+    sh("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "60", "-subj", "/CN=mx.test.local",
+       "-addext", "subjectAltName=DNS:mx.test.local", "-keyout", f"{P}/new-key.pem", "-out", f"{P}/new-cert.pem")
+    fp_new = sh("openssl", "x509", "-noout", "-fingerprint", "-sha256", "-in", f"{P}/new-cert.pem").stdout.strip().split("=")[-1]
+    code, st = api("POST", "/certificates/stage", {"cert_pem": open(f"{P}/new-cert.pem").read(), "key_pem": open(f"{P}/new-key.pem").read()})
+    check("certificates: an uploaded certificate + key is checked and staged", code == 200 and st.get("ok") is True and st.get("token") and st["summary"]["fingerprint_sha256"] == fp_new, st)
+    check("certificates: the plan names what will be reloaded", any("gracefully" in t.get("plan", "") for t in st.get("targets", [])))
+    code, inst = api("POST", "/certificates/install", {"token": st.get("token"), "targets": ["smtp"], "accept_warnings": True})
+    res = (inst.get("results") or [{}])[0]
+    check("certificates: install reloads Postfix and AliasBox verifies what Postfix serves", code == 200 and res.get("applied") is True and "verified: Postfix now serves the new certificate" in res.get("verified", ""), inst)
+    check("certificates: the SSL-on-connect port presents the new certificate", served_fp() == fp_new and fp_old != fp_new, (served_fp(), fp_new))
+    check("certificates: STARTTLS on port 25 presents the new certificate too", served_fp(SMTP) == fp_new)
+    n0 = len(relay_lines()); code, ver = send_tls("after-cert-replacement")
+    check("certificates: mail keeps flowing through the reloaded Postfix", code == 250 and wait(lambda: len(relay_lines()) > n0), (code, ver))
+    code, lst = api("GET", "/certificates")
+    smtp = [t for t in lst.get("targets", []) if t["target"] == "smtp"][0]
+    check("certificates: the old certificate is kept as a backup", len(smtp["backups"]) == 1 and smtp["backups"][0]["fingerprint_sha256"] == fp_old, smtp.get("backups"))
+    code, rb = api("POST", "/certificates/rollback", {"target": "smtp", "backup_id": smtp["backups"][0]["id"]})
+    check("certificates: rollback restores the previous certificate in Postfix", code == 200 and rb["result"]["applied"] is True and served_fp() == fp_old, rb)
+    check("certificates: the audit log records stage, install and rollback without any key", all(any(i["action"] == a for i in api("GET", f"/audit?action={a}")[1].get("items", [])) for a in ("certificate.stage", "certificate.install", "certificate.rollback"))
+          and "PRIVATE" not in json.dumps(api("GET", "/audit?action_prefix=certificate.")[1]))
+
     # --- post-quantum key exchange (ML-KEM hybrid) on inbound TLS: prefer (auto) and require, real Postfix + OpenSSL
     def s_client(*extra, groups=None):
         a = ["openssl", "s_client", "-starttls", "smtp", "-connect", f"127.0.0.1:{SMTP}", "-servername", "mx.test.local"] + list(extra)

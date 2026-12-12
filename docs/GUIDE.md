@@ -36,7 +36,7 @@ SMTP relay of your choice (SMTP2GO, Brevo, Amazon SES, Mailgun, your own smartho
 | **ripgrep** (`rg`) | Fast log search over 60+ days; a built-in Go scanner is the fallback. | spawned by AliasBox |
 | **SMTP relay** (SMTP2GO, Brevo, Amazon SES, Mailgun, ...) | Delivers to the real inboxes. Any provider that accepts authenticated SMTP submission works. | external |
 | **systemd timer** `aliasbox-logs.timer` | Runs `postfix logrotate` daily at 00:00:05. | systemd |
-| **sudo rule** `/etc/sudoers.d/aliasbox` + helper `/usr/local/sbin/aliasbox-queue` | The service user may run only that root-owned helper through sudo. The helper accepts exactly four forms (`list`, `retry <id>`, `delete <id>`, `delete-stdin`), validates every argument and then runs `postqueue -j`, `postqueue -i <id>`, `postsuper -d <id>` or `postsuper -d -`. No other option (for example `-c`) can reach Postfix's root-run tools. | sudo |
+| **sudo rule** `/etc/sudoers.d/aliasbox` + helper `/usr/local/sbin/aliasbox-queue` | The service user may run only that root-owned helper through sudo. The helper accepts exactly five forms (`list`, `retry <id>`, `delete <id>`, `delete-stdin`, `reload-postfix`), validates every argument and then runs `postqueue -j`, `postqueue -i <id>`, `postsuper -d <id>`, `postsuper -d -` or `postfix reload` (used after a certificate is replaced from the UI). No other option (for example `-c`) can reach Postfix's root-run tools. | sudo |
 
 AliasBox is **not** an open relay: only configured source IPs may send, only to configured masking domains.
 
@@ -82,7 +82,7 @@ header, strict CSP, API keys stored hashed and shown once, real addresses encryp
 | queue: read / retry+cancel | x / x | x / x | x / | | |
 | activity feed, log search | x | x | x (masked, exact terms only) | | |
 | audit log, verify chain | x | | x | | |
-| users, sources, API keys, trusted login addresses | x | | | | |
+| users, sources, API keys, trusted login addresses, certificates | x | | | | |
 | stats (dashboard) | x | x | x | x | |
 | health detail | x | x | x | | x |
 | `/metrics` | x | | | | x |
@@ -150,7 +150,7 @@ crit < 5% or 1 GB. Host CPU, memory, network and disk IOPS are not collected: ru
 | `SMTP_CHECK` | `127.0.0.1:25` | Where the health check probes Postfix. |
 | `SMTP_INTERFACES` | `all` | Postfix `inet_interfaces` for port 25. |
 | `SMTPS_PORT` | empty (off) | Extra listener with implicit TLS: `465` or `host:port`. Needs `SMTP_TLS_CERT`/`_KEY`, is independent of `SMTP_TLS` (which controls port 25 only), always strict, and follows `SMTP_TLS_PQ`. Health shows it as *Postfix SMTP port (SSL on connect)*. |
-| `SMTP_TLS_CERT`, `SMTP_TLS_KEY`, `SMTP_TLS`, `SMTP_TLS_MIN` | none, `may` once a certificate is set, `TLSv1.2` | TLS for mail coming **in** from platforms. `may` = STARTTLS offered, clear text still accepted; `encrypt` = a client that does not use STARTTLS is refused with 530; `none` = off. `SMTP_TLS_MIN` is the oldest protocol accepted (lower it only for old platforms). `SMTP_TLS_PQ` (`auto` by default, `off`, `prefer`, `require`) is the post-quantum policy, see *Post-quantum key exchange*. For TLS from the first byte use `SMTPS_PORT`. `deploy/make-selfsigned-cert.sh <host>` makes a lab certificate. |
+| `SMTP_TLS_CERT`, `SMTP_TLS_KEY` (AliasBox also reads them to show the expiry and to replace them from the Certificates page), `SMTP_TLS`, `SMTP_TLS_MIN` | none, `may` once a certificate is set, `TLSv1.2` | TLS for mail coming **in** from platforms. `may` = STARTTLS offered, clear text still accepted; `encrypt` = a client that does not use STARTTLS is refused with 530; `none` = off. `SMTP_TLS_MIN` is the oldest protocol accepted (lower it only for old platforms). `SMTP_TLS_PQ` (`auto` by default, `off`, `prefer`, `require`) is the post-quantum policy, see *Post-quantum key exchange*. For TLS from the first byte use `SMTPS_PORT`. `deploy/make-selfsigned-cert.sh <host>` makes a lab certificate. |
 | `RELAY_HOST`, `RELAY_USER`, `RELAY_PASS`, `RELAY_TLS`, `RELAY_TLS_WRAPPER`, `RELAY_CA_FILE` | `RELAY_TLS=verify` | Upstream relay as `host:port` (see *Relay compatibility* below). `RELAY_USER`/`RELAY_PASS` may be empty for a relay that allow-lists by IP. `verify` = encrypted and the relay certificate is checked against `RELAY_CA_FILE` (default: the system CA bundle); `encrypt` = encrypted but not verified; `none` = lab only. `RELAY_TLS_WRAPPER` = `yes` for implicit TLS (automatic on port 465), `no` for STARTTLS. |
 | `ENVELOPE_FROM` | | Envelope sender towards the relay (its domain must be verified there); bounce notices come back to it. |
 | `RELAY_CONCURRENCY`, `RELAY_RATE_DELAY`, `QUEUE_LIFETIME`, `MAX_MSG_BYTES` | 20, none, `1d`, 25 MB | Throughput and queue limits (Postfix). |
@@ -171,7 +171,7 @@ All under `/api/v1`, `Authorization: Bearer abk_...` or the UI session cookie (s
 | Clients | `GET/POST /clients`, `POST /clients/bulk`, `GET/PATCH/DELETE /clients/{id}`, `GET/POST /clients/{id}/aliases`, `PATCH/DELETE /aliases/{id}` |
 | Logs | `GET /logs/search`, `GET /activity`, `GET /audit`, `GET /audit/verify` |
 | Queue | `GET /queue`, `POST /queue/{id}/retry`, `POST /queue/{id}/cancel` |
-| Admin | `/users`, `/sources`, `/apikeys`, `/trusted-logins` (superadmin) |
+| Admin | `/users`, `/sources`, `/apikeys`, `/trusted-logins`, `/certificates` (superadmin) |
 | Status | `GET /stats`, `GET /health`; outside `/api/v1`: `GET /healthz`, `GET /metrics` |
 
 ### Web UI and API over HTTPS
@@ -209,6 +209,24 @@ For labs there is an explicit opt-out, `ALIASBOX_ALLOW_PLAIN_HTTP=true`; the Hea
 | **Behind a web proxy** | Renew on the proxy (for example certbot and `nginx -s reload`). | None for AliasBox. |
 
 With Let's Encrypt, a certbot deploy hook that runs `systemctl reload aliasbox postfix` covers both. **Expiry**: Health shows the web and the inbound SMTP certificate (warning 21 days before, critical 7 days before or after expiry), and `/metrics` has `aliasbox_certificate_expiry_seconds{cert="web"|"smtp"}` for alerting. The AliasBox service user needs read access to the SMTP certificate file (the public part) for that check; the private key can stay readable by root only.
+
+### Certificates page (replace a certificate from the UI)
+
+*Certificates* (superadmin only, audited) replaces the web UI/API certificate and the inbound SMTP certificate (ports 25 and 465) without touching the server:
+
+1. **Upload**: the certificate (PEM, or a DER `.cer`/`.crt`), optionally the chain/intermediates, and the private key (PEM, plain or encrypted with a passphrase); or a **PKCS#12** bundle (`.pfx`/`.p12`) with its password; or paste the PEM. Unordered chains are fixed, the root is dropped, the leaf is found by its key.
+2. **Check**: AliasBox refuses a key that does not match, an expired or not-yet-valid certificate, RSA below 2048 bits, SHA-1/MD5 signatures and certificates not meant for TLS servers. It warns (and asks you to acknowledge) about a chain that is not publicly trusted, names that do not cover your mail host or the host you are browsing, self-signed certificates and certificates that expire within 7 days. It shows subject, names, issuer, validity, key, fingerprint and chain.
+3. **Choose where**: web, inbound SMTP or both. For each, the page says exactly what will happen: **web** = hot reload, no restart, no downtime; **SMTP** = Postfix graceful reload (sessions in progress finish, the queue is untouched; the page shows how many messages are queued).
+4. **Install**: the current certificate is backed up first (the 5 latest are kept, newest first), the new files are written atomically (key mode 0600), the service is reloaded and AliasBox verifies what is served (for SMTP it checks the SSL-on-connect port when `ALIASBOX_SMTPS_PORT` is set). If the reload fails the previous certificate is restored automatically. **Roll back** to any kept certificate from the list; the replaced one becomes a backup itself.
+
+Alternatively create a **signing request (CSR)** on the page: the private key is generated and stays on the server (`DATA/certs/pending`, mode 0600, forgotten after 30 days), you send the request to your CA, then install the signed certificate with the option *Signed certificate for a pending request*; no key is ever uploaded.
+
+Requirements and safeguards:
+* A target appears as manageable only when its files are configured (`ALIASBOX_HTTP_CERT`/`_KEY`, `ALIASBOX_SMTP_TLS_CERT`/`_KEY`) and the AliasBox service user can write their directories. `deploy/install.sh` creates `/etc/aliasbox/tls` for that (owned by `aliasbox`, and listed in the unit's `ReadWritePaths`); certificates kept elsewhere (for example under `/etc/letsencrypt`) are renewed by their own tooling and are shown as not writable. The page cannot switch TLS on for the first time: that is a one-time setting in the environment file.
+* **Private keys are accepted only over HTTPS**, behind a declared TLS proxy (`ALIASBOX_BEHIND_PROXY`) or on a loopback-only listener (for example through an SSH tunnel; if you put a proxy in front of a loopback listener, that proxy must itself speak HTTPS to browsers). They are held in memory for at most 10 minutes between *Check* and *Install*, never logged, audited or returned. The audit log records who installed what (subject, issuer, validity, fingerprint, backup id), never any key or passphrase.
+* The stored key is unencrypted, because Postfix and the web listener must start without a passphrase. Backups (`DATA/certs/backups`, mode 0600) hold the old keys until they are pushed out by newer ones: delete them from disk if a key was compromised.
+* Encrypted private keys and PKCS#12 files are opened with the `openssl` command on the server (passphrase passed on stdin, never on the command line); without it only unencrypted PEM keys work.
+* Reloading Postfix as the unprivileged service uses the `reload-postfix` verb of the sudo helper.
 
 ### Inbound mail: flexible or strict TLS
 

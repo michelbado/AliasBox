@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -150,6 +151,9 @@ func (r *certReloader) LastError() string {
 
 func (r *certReloader) NotAfter() time.Time { return r.cur.Load().leaf.NotAfter }
 
+// Fingerprint of the certificate being served now (SHA-256 of the leaf, colon separated).
+func (r *certReloader) Fingerprint() string { return fingerprintOf(r.cur.Load().leaf.Raw) }
+
 // ---------- App wiring ----------
 
 // initWebCert creates the reloader when the built-in HTTPS is configured. Call it at startup (fatal on error).
@@ -236,4 +240,8 @@ func (a *App) checkSMTPCert() compStatus {
 		detail += "; renew it and run: systemctl reload postfix"
 	}
 	return compStatus{"smtp_cert", st, "inbound SMTP certificate " + detail}
+}
+
+func contextWithTimeout(d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), d)
 }

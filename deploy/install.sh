@@ -23,6 +23,7 @@ id aliasbox &>/dev/null || useradd --system --home /var/lib/aliasbox --shell /us
 install -d -o aliasbox -g aliasbox -m 750 /var/lib/aliasbox /var/log/aliasbox
 install -d -o root -g aliasbox -m 2770 /var/log/postfix       # Postfix writes here; AliasBox reads, compresses, expires
 install -d -m 750 -g aliasbox /etc/aliasbox
+install -d -o aliasbox -g aliasbox -m 750 /etc/aliasbox/tls   # certificates: AliasBox must be able to write here so they can be replaced from the UI
 if [ ! -f /etc/aliasbox/aliasbox.env ]; then
   install -m 640 -g aliasbox deploy/aliasbox.env.example /etc/aliasbox/aliasbox.env
   echo ">> edit /etc/aliasbox/aliasbox.env (domains, relay credentials), then run this script again"; exit 0

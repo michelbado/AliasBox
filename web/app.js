@@ -37,7 +37,7 @@ const guard = (box, fn) => async (...a) => { try { await fn(...a); } catch (e) {
 // ---------- shell ----------
 const NAV = [['dashboard', 'Dashboard', 'stats:read'], ['clients', 'Clients', 'clients:read'], ['logs', 'Log search', 'logs:search'],
   ['activity', 'Recent activity', 'activity:read'], ['queue', 'Queue', 'queue:read'], ['health', 'Health', 'health:read'], ['audit', 'Audit log', 'audit:read'], ['users', 'Users', 'users:manage'],
-  ['sources', 'Sources', 'sources:manage'], ['trusted', 'Trusted logins', 'trusted:manage'], ['keys', 'API keys', 'keys:manage'], ['account', 'Account', '']];
+  ['sources', 'Sources', 'sources:manage'], ['trusted', 'Trusted logins', 'trusted:manage'], ['certs', 'Certificates', 'certs:manage'], ['keys', 'API keys', 'keys:manage'], ['account', 'Account', '']];
 
 async function render() {
   if (!me) { try { const s = await api('GET', '/session'); me = s.authenticated ? s : null; } catch (_) { me = null; } }
@@ -49,7 +49,7 @@ async function render() {
   $app.replaceChildren(h('header', {}, h('span', { class: 'brand' }, 'AliasBox'), nav,
     h('span', { class: 'mut' }, me.username + ' · ' + me.role),
     h('button', { class: 'sec', on: { click: async () => { try { await api('POST', '/auth/logout'); } catch (_) {} me = null; render(); } } }, 'Sign out')), main);
-  const v = { dashboard, clients, logs: logSearch, activity: activityView, audit: () => auditView('audit'), queue, health: healthView, users, sources, trusted: trustedView, keys, account: m => passwordView(false, m) }[view];
+  const v = { dashboard, clients, logs: logSearch, activity: activityView, audit: () => auditView('audit'), queue, health: healthView, users, sources, trusted: trustedView, certs: certsView, keys, account: m => passwordView(false, m) }[view];
   try { await v(main); } catch (e) { main.replaceChildren(h('div', { class: 'msg err' }, e.message)); }
 }
 
@@ -341,6 +341,136 @@ async function trustedView(main) {
     h('p', { class: 'mut' }, 'Logins from these addresses are never locked out by the failed-login throttle, so nobody can keep you out by failing logins for your username. The right username and password are still required. Use your office or VPN addresses only.'), mine,
     h('div', { class: 'row' }, h('label', {}, 'Name', n), h('label', {}, 'Trusted IPs / CIDRs', c),
       h('button', { on: { click: guard(box, async () => { await api('POST', '/trusted-logins', { name: n.value, cidrs: c.value }); notice(box, 'Trusted address added', true); n.value = c.value = ''; await load(); }) } }, 'Add'))), card);
+  await load();
+}
+
+// ---------- certificates: replace the web UI / inbound SMTP certificate (upload certificate + key, PKCS#12, or a signed request) ----------
+const readFileBuf = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(new Error('cannot read ' + f.name)); r.readAsArrayBuffer(f); });
+const toB64 = buf => { let s = ''; const a = new Uint8Array(buf); for (let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode.apply(null, a.subarray(i, i + 0x8000)); return btoa(s); };
+// a certificate file is PEM text or DER bytes (.cer): send PEM as text, DER as base64
+async function certPart(file, pasted) {
+  if (file) { const buf = await readFileBuf(file); const t = new TextDecoder('utf-8').decode(buf); return t.includes('-----BEGIN') ? { pem: t } : { b64: toB64(buf) }; }
+  return pasted && pasted.trim() ? { pem: pasted } : null;
+}
+async function textPart(file, pasted) { return file ? new TextDecoder('utf-8').decode(await readFileBuf(file)) : (pasted || ''); }
+
+async function certsView(main) {
+  const box = h('div'), targetsBox = h('div'), wizard = h('div', { class: 'card' }), csrBox = h('div', { class: 'card' });
+  let info = null;
+  const fileIn = accept => h('input', { type: 'file', accept });
+  const area = ph => h('textarea', { rows: 3, placeholder: ph, class: 'mono wide' });
+  const kv = (k, v) => h('tr', {}, h('td', { class: 'mut' }, k), h('td', { class: 'mono' }, v));
+  const dateOf = s => s ? new Date(s).toLocaleDateString() : '-';
+  const summaryTable = s => h('table', {}, h('tbody', {},
+    kv('Subject', s.subject), kv('Names (SAN)', (s.sans || []).join(', ') || '-'), kv('Issuer', s.issuer),
+    kv('Valid', dateOf(s.not_before) + ' to ' + dateOf(s.not_after) + ' (' + s.days_left + ' days left)'),
+    kv('Key', s.key_type + ' ' + s.key_bits + ' bits, ' + s.signature_algorithm), kv('Chain', s.chain_length + ' certificate(s)' + (s.self_signed ? ', self-signed' : s.publicly_trusted ? ', publicly trusted' : '')),
+    kv('SHA-256 fingerprint', s.fingerprint_sha256 || s.fingerprint)));
+
+  function backupRow(t, b) {
+    const undo = guard(box, async () => {
+      if (!confirm('Roll back the ' + t.label + ' certificate to this one?\n\n' + t.plan)) return;
+      const r = (await api('POST', '/certificates/rollback', { target: t.target, backup_id: b.id })).result;
+      notice(box, r.applied ? 'Rolled back. ' + (r.verified || '') : 'Rollback failed: ' + r.error, r.applied);
+      await load();
+    });
+    return h('tr', {}, h('td', { class: 'mono' }, b.subject || '?'), h('td', {}, 'valid until ' + dateOf(b.not_after)),
+      h('td', { class: 'mono' }, (b.fingerprint_sha256 || '').slice(0, 23) + '…'),
+      h('td', {}, t.configured && t.writable && h('button', { class: 'sec', on: { click: undo } }, 'Roll back')));
+  }
+
+  function targetCard(t) {
+    const env = t.target === 'web' ? 'ALIASBOX_HTTP_CERT and ALIASBOX_HTTP_KEY' : 'ALIASBOX_SMTP_TLS_CERT and ALIASBOX_SMTP_TLS_KEY';
+    const cur = t.current && (t.current.error ? h('p', { class: 'msg err' }, t.current.error) : summaryTable(t.current.summary));
+    const backups = t.backups.length > 0 && h('div', {}, h('p', { class: 'mut' }, 'Earlier certificates (kept for rollback):'),
+      h('table', {}, h('tbody', {}, t.backups.map(b => backupRow(t, b)))));
+    return h('div', { class: 'card' }, h('h3', {}, t.label),
+      !t.configured && h('p', { class: 'mut' }, 'Not configured here. Set ' + env + ' to manage this certificate from this page.'),
+      t.configured && !t.writable && h('p', { class: 'msg err' }, 'AliasBox cannot write the certificate files: give the AliasBox service user write access to their directories.'),
+      cur, backups);
+  }
+
+  function renderTargets() { targetsBox.replaceChildren(...info.targets.map(targetCard)); }
+
+  function renderWizard() {
+    const mode = h('select', {}, [['pem', 'Certificate + private key (PEM / DER)'], ['p12', 'PKCS#12 bundle (.pfx / .p12)'], ['pending', 'Signed certificate for a pending request (key stays on the server)']].map(([v, l]) => h('option', { value: v }, l)));
+    const cert = fileIn('.crt,.pem,.cer,.der'), certTxt = area('…or paste the certificate (PEM)'), chain = fileIn('.crt,.pem,.cer'), chainTxt = area('…or paste the intermediate / chain certificates (PEM, optional)');
+    const key = fileIn('.key,.pem'), keyTxt = area('…or paste the private key (PEM)'), keyPass = h('input', { type: 'password', autocomplete: 'off', placeholder: 'only if the key is encrypted' });
+    const pfx = fileIn('.pfx,.p12'), pfxPass = h('input', { type: 'password', autocomplete: 'off' });
+    const pending = h('select', {}, info.pending_csr.map(c => h('option', { value: c.id }, c.names.join(', ') + ' (' + dateOf(c.created_at) + ')')));
+    const result = h('div');
+    const row = (label, ...els) => h('div', {}, h('label', {}, label, ...els), h('p'));
+    const parts = {
+      pem: h('div', {}, row('Certificate file', cert), certTxt, h('p'), row('Chain / intermediate file (optional)', chain), chainTxt, h('p'), row('Private key file', key), keyTxt, h('p'), row('Key passphrase', keyPass)),
+      p12: h('div', {}, row('PKCS#12 file', pfx), row('Password', pfxPass)),
+      pending: h('div', {}, row('Pending request', pending), row('Signed certificate file', cert.cloneNode(true)), chainTxt.cloneNode(true)),
+    };
+    const show = () => { for (const [k, el] of Object.entries(parts)) el.style.display = k === mode.value ? '' : 'none'; };
+    mode.addEventListener('change', show);
+    const warnKey = !info.can_upload_keys && h('p', { class: 'msg err' }, 'This connection is plain HTTP over the network: private keys cannot be uploaded here. Open AliasBox over HTTPS (or through your TLS proxy) first. Signed certificates for a pending request and certificates without keys are fine.');
+
+    async function check() {
+      result.replaceChildren();
+      const body = {};
+      if (mode.value === 'p12') {
+        if (!pfx.files[0]) throw new Error('choose the .pfx / .p12 file');
+        body.p12_b64 = toB64(await readFileBuf(pfx.files[0])); body.p12_pass = pfxPass.value;
+      } else {
+        const pc = mode.value === 'pending' ? parts.pending.querySelector('input[type=file]') : cert;
+        const c = await certPart(pc.files[0], certTxt.value);
+        if (!c) throw new Error('choose or paste the certificate');
+        if (c.pem) body.cert_pem = c.pem; else body.cert_b64 = c.b64;
+        const ch = await textPart(chain.files[0], mode.value === 'pending' ? parts.pending.querySelector('textarea').value : chainTxt.value);
+        if (ch) body.chain_pem = ch;
+        if (mode.value === 'pem') { body.key_pem = await textPart(key.files[0], keyTxt.value); body.key_pass = keyPass.value; if (!body.key_pem) throw new Error('choose or paste the private key'); }
+        else body.pending_id = pending.value;
+      }
+      const r = await api('POST', '/certificates/stage', body);
+      keyPass.value = ''; pfxPass.value = ''; keyTxt.value = '';   // secrets do not stay in the form
+      const out = [];
+      if (r.errors.length) out.push(h('div', { class: 'msg err' }, h('b', {}, 'This certificate cannot be installed:'), h('ul', {}, r.errors.map(e => h('li', {}, e)))));
+      if (r.summary) out.push(summaryTable(r.summary));
+      if (r.warnings.length) out.push(h('div', { class: 'msg' }, h('b', {}, 'Warnings:'), h('ul', {}, r.warnings.map(w => h('li', {}, w)))));
+      if (r.token) {
+        const ack = r.warnings.length ? h('input', { type: 'checkbox' }) : null;
+        const boxes = r.targets.map(t => ({ t, cb: h('input', { type: 'checkbox', disabled: !(t.configured && t.writable) }) }));
+        const go = h('button', {}, 'Install');
+        out.push(h('h4', {}, 'Where do you want to install it?'),
+          ...boxes.map(({ t, cb }) => h('div', {}, h('label', {}, cb, ' ', info.targets.find(x => x.target === t.target).label), h('div', { class: 'mut' }, t.configured ? (t.writable ? t.plan : 'AliasBox cannot write these certificate files.') : 'Not configured: set the certificate and key paths in the environment file first.'), h('p'))),
+          ack && h('label', {}, ack, ' I have read the warnings and want to install this certificate anyway'), ack && h('p'),
+          h('p', { class: 'mut' }, 'The current certificate is saved first, so you can roll back from the list above.'), go);
+        go.addEventListener('click', guard(box, async () => {
+          const targets = boxes.filter(b => b.cb.checked).map(b => b.t.target);
+          if (!targets.length) throw new Error('tick at least one place to install it');
+          if (ack && !ack.checked) throw new Error('acknowledge the warnings first');
+          go.disabled = true;
+          const res = (await api('POST', '/certificates/install', { token: r.token, targets, accept_warnings: !!(ack && ack.checked) })).results;
+          result.replaceChildren(h('div', { class: 'card' }, h('h4', {}, 'Result'), ...res.map(x => h('p', { class: x.applied ? 'msg ok' : 'msg err' }, (x.applied ? 'Installed on ' : 'FAILED on ') + x.target + (x.applied ? '. ' + (x.verified || '') : ': ' + x.error)))));
+          await load();
+        }));
+      }
+      result.replaceChildren(...out);
+    }
+    wizard.replaceChildren(h('h3', {}, 'Replace a certificate'), h('p', { class: 'mut' }, 'Upload the certificate you received from your CA together with its private key (or a PKCS#12 bundle). AliasBox checks it first, shows what will be reloaded, and keeps the old one for rollback. Private keys are only accepted over HTTPS and are never shown again.'),
+      warnKey, row('What do you have?', mode), parts.pem, parts.p12, parts.pending, h('button', { on: { click: guard(box, check) } }, 'Check certificate'), h('p'), result);
+    show();
+    if (!info.pending_csr.length) mode.querySelector('option[value=pending]').disabled = true;
+  }
+
+  function renderCSR() {
+    const names = h('input', { placeholder: 'mx.example.com, admin.example.com' }), kt = h('select', {}, [['ecdsa-p256', 'ECDSA P-256 (recommended)'], ['rsa-3072', 'RSA 3072']].map(([v, l]) => h('option', { value: v }, l)));
+    const out = h('div');
+    csrBox.replaceChildren(h('h3', {}, 'Create a signing request (CSR)'), h('p', { class: 'mut' }, 'Prefer that the private key never leaves the server? Create a request here, give it to your CA, then install the signed certificate with the option "Signed certificate for a pending request" above.'),
+      h('div', { class: 'row' }, h('label', {}, 'Host names / IPs', names), h('label', {}, 'Key', kt), h('button', { on: { click: guard(box, async () => {
+        const r = await api('POST', '/certificates/csr', { names: names.value.split(',').map(s => s.trim()).filter(Boolean), key_type: kt.value });
+        out.replaceChildren(h('p', {}, 'Send this request to your CA:'), h('textarea', { rows: 8, readonly: true, class: 'mono wide' }, r.csr_pem)); await load();
+      }) } }, 'Create request')), out,
+      info.pending_csr.length > 0 && h('div', {}, h('p', { class: 'mut' }, 'Pending requests (their keys are on the server):'), h('table', {}, h('tbody', {}, info.pending_csr.map(c => h('tr', {}, h('td', { class: 'mono' }, c.names.join(', ')), h('td', {}, c.key_type), h('td', {}, dateOf(c.created_at)),
+        h('td', {}, h('button', { class: 'danger', on: { click: guard(box, async () => { if (confirm('Delete this request and its key?')) { await api('DELETE', '/certificates/csr/' + c.id); await load(); } }) } }, 'Delete'))))))));
+  }
+
+  async function load() { info = await api('GET', '/certificates'); renderTargets(); renderWizard(); renderCSR(); }
+  main.replaceChildren(box, targetsBox, wizard, csrBox);
   await load();
 }
 

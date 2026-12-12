@@ -11,7 +11,7 @@ import (
 
 // Security review #2 (C-053): the sudo rule used wildcards ("postsuper -d [0-9A-Za-z]*") which also match spaces and
 // further options, so "postsuper -d A -c /attacker/dir" was allowed and made a root process read an attacker's
-// Postfix configuration. sudo now only runs a root-owned helper that accepts four exact forms.
+// Postfix configuration. sudo now only runs a root-owned helper that accepts five exact forms.
 
 const helperPath = "/usr/local/sbin/aliasbox-queue"
 
@@ -29,7 +29,7 @@ func TestSudoersGrantsOnlyTheValidatingHelper(t *testing.T) {
 	if len(rules) != 1 {
 		t.Fatalf("want exactly one rule, got %d: %v", len(rules), rules)
 	}
-	for _, bad := range []string{"/usr/sbin/postsuper", "/usr/sbin/postqueue", "postfix", "ALL=(ALL", "[0-9A-Za-z]*", "NOPASSWD: ALL"} {
+	for _, bad := range []string{"/usr/sbin/postsuper", "/usr/sbin/postqueue", "/usr/sbin/postfix", "ALL=(ALL", "[0-9A-Za-z]*", "NOPASSWD: ALL"} {
 		if strings.Contains(rules[0], bad) {
 			t.Errorf("sudo rule must not grant %q directly: %s", bad, rules[0])
 		}
@@ -61,7 +61,7 @@ func runHelper(t *testing.T, stdin string, args ...string) (exit int, calls stri
 	}
 	os.WriteFile(filepath.Join(dir, "helper"), []byte(script), 0o755)
 	rec := filepath.Join(dir, "calls.txt")
-	for _, tool := range []string{"postqueue", "postsuper"} {
+	for _, tool := range []string{"postqueue", "postsuper", "postfix"} {
 		os.WriteFile(filepath.Join(dir, tool), []byte("#!/bin/sh\necho \""+tool+" $*\" >> "+rec+"\ncat >> "+rec+" 2>/dev/null\n"), 0o755)
 	}
 	cmd := exec.Command(filepath.Join(dir, "helper"), args...)
@@ -77,7 +77,7 @@ func runHelper(t *testing.T, stdin string, args ...string) (exit int, calls stri
 	return exit, strings.TrimSpace(string(b))
 }
 
-func TestQueueHelperAcceptsOnlyTheFourExactForms(t *testing.T) {
+func TestQueueHelperAcceptsOnlyTheFiveExactForms(t *testing.T) {
 	ok := []struct {
 		stdin string
 		args  []string
@@ -87,6 +87,7 @@ func TestQueueHelperAcceptsOnlyTheFourExactForms(t *testing.T) {
 		{"", []string{"retry", "ABC123DEF0"}, "postqueue -i ABC123DEF0"},
 		{"", []string{"delete", "ABC123DEF0"}, "postsuper -d ABC123DEF0"},
 		{"ABC123DEF0\n0123456789AbCdEfG\n", []string{"delete-stdin"}, "postsuper -d -\nABC123DEF0\n0123456789AbCdEfG"},
+		{"", []string{"reload-postfix"}, "postfix reload"},
 	}
 	for _, c := range ok {
 		if exit, calls := runHelper(t, c.stdin, c.args...); exit != 0 || calls != c.want {
@@ -117,6 +118,10 @@ func TestQueueHelperAcceptsOnlyTheFourExactForms(t *testing.T) {
 		{"", []string{"retry", "ABC123DEF0", "extra"}},
 		{"", []string{"retry", "-c", "/tmp/evil"}},
 		{"", []string{"flush"}},
+		{"", []string{"reload-postfix", "-c", "/tmp/evil"}}, // no options through the reload verb
+		{"", []string{"reload-postfix", "extra"}},
+		{"", []string{"reload"}}, // the verb is "reload-postfix"
+		{"", []string{"stop"}},
 		{"", []string{"-j"}},
 		{"", []string{"delete-stdin", "extra"}},
 		{"", []string{"delete-stdin"}},                  // nothing to delete
@@ -146,6 +151,7 @@ func TestServiceCallsPostfixOnlyThroughTheHelperWhenUsingSudo(t *testing.T) {
 		{"postqueue", []string{"-i", "ABC123DEF0"}, "sudo -n " + helperPath + " retry ABC123DEF0"},
 		{"postsuper", []string{"-d", "ABC123DEF0"}, "sudo -n " + helperPath + " delete ABC123DEF0"},
 		{"postsuper", []string{"-d", "-"}, "sudo -n " + helperPath + " delete-stdin"},
+		{"postfix", []string{"reload"}, "sudo -n " + helperPath + " reload-postfix"},
 	}
 	for _, c := range cases {
 		cmd := a.pfCmd(context.Background(), c.prog, c.args...)
@@ -154,10 +160,12 @@ func TestServiceCallsPostfixOnlyThroughTheHelperWhenUsingSudo(t *testing.T) {
 		}
 	}
 	// anything else is not translatable and must not become a root command
-	for _, args := range [][]string{{"-f"}, {"-d", "ALL"}, {"-c", "/x", "-j"}} {
-		cmd := a.pfCmd(context.Background(), "postsuper", args...)
-		if strings.Contains(strings.Join(cmd.Args, " "), "sudo") {
-			t.Errorf("postsuper %v must not be sent to sudo: %v", args, cmd.Args)
+	for _, args := range [][]string{{"-f"}, {"-d", "ALL"}, {"-c", "/x", "-j"}, {"stop"}, {"reload", "-c", "/x"}} {
+		for _, prog := range []string{"postsuper", "postfix"} {
+			cmd := a.pfCmd(context.Background(), prog, args...)
+			if strings.Contains(strings.Join(cmd.Args, " "), "sudo") {
+				t.Errorf("%s %v must not be sent to sudo: %v", prog, args, cmd.Args)
+			}
 		}
 	}
 	// without sudo (private test instances) the tools are called directly, with -c

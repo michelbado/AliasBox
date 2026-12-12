@@ -1,13 +1,14 @@
 #!/bin/sh
 # Root-owned helper: the ONLY thing the aliasbox service user may run through sudo (see aliasbox.sudoers).
-# It accepts exactly four forms and refuses everything else, so the service can show, retry and delete queued mail
-# but cannot hand Postfix's root-run tools any other option (for example "-c <config dir>", which would make
-# them read an attacker's Postfix configuration).
+# It accepts exactly five forms and refuses everything else, so the service can show, retry and delete queued mail and
+# reload Postfix (after a certificate was replaced) but cannot hand Postfix's root-run tools any other option (for example
+# "-c <config dir>", which would make them read an attacker's Postfix configuration).
 #
 #   aliasbox-queue list                 postqueue -j
 #   aliasbox-queue retry <queue-id>     postqueue -i <queue-id>
 #   aliasbox-queue delete <queue-id>    postsuper -d <queue-id>
 #   aliasbox-queue delete-stdin         postsuper -d -        (queue ids on stdin, one per line)
+#   aliasbox-queue reload-postfix       postfix reload        (graceful: sessions in progress finish, the queue is untouched)
 #
 # A queue id is 6-20 letters/digits. Install: root:root, mode 0755, /usr/local/sbin/aliasbox-queue.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -33,6 +34,10 @@ retry)
 delete)
 	[ $# -eq 2 ] && valid_id "$2" || exit 64
 	exec /usr/sbin/postsuper -d "$2"
+	;;
+reload-postfix)
+	[ $# -eq 1 ] || exit 64
+	exec /usr/sbin/postfix reload
 	;;
 delete-stdin)
 	[ $# -eq 1 ] || exit 64

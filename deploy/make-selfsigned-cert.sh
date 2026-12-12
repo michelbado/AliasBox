@@ -12,4 +12,5 @@ install -d -m 750 "$dir"
 openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 825 -subj "/CN=$host" -addext "subjectAltName=DNS:$host" \
   -keyout "$dir/privkey.pem" -out "$dir/fullchain.pem" 2>/dev/null
 chmod 600 "$dir/privkey.pem"; chmod 644 "$dir/fullchain.pem"
+if id aliasbox >/dev/null 2>&1; then chown -R aliasbox:aliasbox "$dir"; fi   # so the Certificates page can replace them later
 echo "wrote $dir/fullchain.pem and $dir/privkey.pem (self-signed, valid 825 days)"

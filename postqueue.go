@@ -35,7 +35,7 @@ type qEntry struct {
 	Recipients  []qRecipient `json:"recipients"`
 }
 
-// queueHelper is the root-owned wrapper sudo is allowed to run (deploy/aliasbox-queue). It accepts four exact forms;
+// queueHelper is the root-owned wrapper sudo is allowed to run (deploy/aliasbox-queue). It accepts five exact forms;
 // the service never passes Postfix's root-run tools any other option through sudo.
 const queueHelper = "/usr/local/sbin/aliasbox-queue"
 
@@ -46,6 +46,8 @@ func helperArgs(prog string, args []string) ([]string, bool) {
 		return []string{"list"}, true
 	case prog == "postqueue" && len(args) == 2 && args[0] == "-i" && queueIDRe.MatchString(args[1]):
 		return []string{"retry", args[1]}, true
+	case prog == "postfix" && len(args) == 1 && args[0] == "reload":
+		return []string{"reload-postfix"}, true
 	case prog == "postsuper" && len(args) == 2 && args[0] == "-d" && args[1] == "-":
 		return []string{"delete-stdin"}, true
 	case prog == "postsuper" && len(args) == 2 && args[0] == "-d" && queueIDRe.MatchString(args[1]):
@@ -59,7 +61,7 @@ func (a *App) pfCmd(ctx context.Context, prog string, args ...string) *exec.Cmd 
 		if h, ok := helperArgs(prog, args); ok {
 			return exec.CommandContext(ctx, "sudo", append([]string{"-n", queueHelper}, h...)...)
 		}
-		// not one of the four allowed operations: never send it to sudo (the call fails instead of escalating)
+		// not one of the five allowed operations: never send it to sudo (the call fails instead of escalating)
 		return exec.CommandContext(ctx, "/bin/false")
 	}
 	var argv []string

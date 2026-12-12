@@ -1,11 +1,12 @@
 # /etc/sudoers.d/aliasbox  (mode 0440, root:root; install.sh checks it with visudo -cf)
 #
-# The service user may run ONE root-owned helper and nothing else. The helper accepts exactly four forms
-# (list, retry <id>, delete <id>, delete-stdin) and validates every argument itself, so the "*" below cannot be used
+# The service user may run ONE root-owned helper and nothing else. The helper accepts exactly five forms
+# (list, retry <id>, delete <id>, delete-stdin, reload-postfix) and validates every argument itself, so the "*" below cannot be used
 # to smuggle options such as "-c <dir>" into Postfix's root-run tools. Do NOT replace this with direct rules for
 # postqueue/postsuper using wildcards: sudo's "*" also matches spaces and further options.
 Defaults:aliasbox !requiretty
 aliasbox ALL=(root) NOPASSWD: /usr/local/sbin/aliasbox-queue list, \
                               /usr/local/sbin/aliasbox-queue retry *, \
                               /usr/local/sbin/aliasbox-queue delete *, \
-                              /usr/local/sbin/aliasbox-queue delete-stdin
+                              /usr/local/sbin/aliasbox-queue delete-stdin, \
+                              /usr/local/sbin/aliasbox-queue reload-postfix

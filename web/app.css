@@ -40,3 +40,4 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 
 pre{white-space:pre-wrap;word-break:break-all;margin:8px 0 0;max-height:320px;overflow:auto}
 details summary{cursor:pointer}
+.wide{width:100%;box-sizing:border-box}

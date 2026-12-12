@@ -27,15 +27,18 @@ type App struct {
 	act   *ActLog
 	acc   *AccessLog
 
-	trusted     *Sources      // addresses exempt from the login throttle
-	webCert     *certReloader // built-in HTTPS certificate, reloaded without a restart
-	webCertOnce sync.Once
-	trustedOnce sync.Once
-	authAudit   auditLimiter // caps audit rows caused by unauthenticated login failures
-	hc          healthCache
-	healthTTL   time.Duration // 0 = no caching (tests)
-	cnt         *Counters
-	lg          *loginLimiter
+	trusted      *Sources      // addresses exempt from the login throttle
+	webCert      *certReloader // built-in HTTPS certificate, reloaded without a restart
+	webCertOnce  sync.Once
+	certMu       sync.Mutex // guards certStaged (certificates being replaced from the UI)
+	certStaged   map[string]*stagedCert
+	certStageTTL time.Duration // 0 = 10 minutes
+	trustedOnce  sync.Once
+	authAudit    auditLimiter // caps audit rows caused by unauthenticated login failures
+	hc           healthCache
+	healthTTL    time.Duration // 0 = no caching (tests)
+	cnt          *Counters
+	lg           *loginLimiter
 }
 
 func main() {

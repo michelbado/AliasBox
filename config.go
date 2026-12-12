@@ -21,6 +21,7 @@ type Config struct {
 	Hostname      string
 	Domains       []string // masking domains (Postfix virtual_alias_domains)
 	SMTPCheck     string   // where the health check probes Postfix's SMTP port
+	SMTPTLSKey    string   // its private key (needed to replace the certificate from the UI)
 	SMTPTLSCert   string   // inbound SMTP certificate (read only to report its expiry; Postfix itself loads it)
 	SMTPSAddr     string   // inbound implicit-TLS listener ("465" or host:port), probed by the health check; empty = not configured
 	MapAddr       string   // socketmap server Postfix queries for alias -> destinations
@@ -82,6 +83,7 @@ func loadConfig() (*Config, error) {
 		SMTPCheck:        env("SMTP_CHECK", "127.0.0.1:25"),
 		SMTPSAddr:        env("SMTPS_PORT", ""),
 		SMTPTLSCert:      env("SMTP_TLS_CERT", ""),
+		SMTPTLSKey:       env("SMTP_TLS_KEY", ""),
 		MapAddr:          env("MAP_ADDR", "127.0.0.1:9001"),
 		PolicyAddr:       env("POLICY_ADDR", "127.0.0.1:9002"),
 		LogDir:           env("LOG_DIR", "/var/log/aliasbox"),
