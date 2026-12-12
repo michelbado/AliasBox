@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""End-to-end regression test: real Postfix (private instance) + AliasBox + fake relay.
+Run as root:  python3 tools/pftest/e2e.py            (needs: go build ok, postfix + ripgrep installed)
+Prints one line per check; exit code 1 if any fails."""
+import json, os, shutil, signal, smtplib, subprocess, sys, threading, time, urllib.request, urllib.error, http.cookiejar
+
+ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", ".."))
+P = "/var/tmp/aliasbox-e2e"          # must be traversable by the 'postfix' user (not /tmp/claude-*)
+SMTP, RELAY, HTTP = 2525, 2626, 8080
+PW = "a-Very-Long-Passw0rd!"
+procs, fails = [], []
+
+def check(name, cond, extra=""):
+    print(("PASS  " if cond else "FAIL  ") + name + (("  -> " + str(extra)) if (extra and not cond) else ""))
+    if not cond: fails.append(name)
+
+def sh(*a, **k): return subprocess.run(a, capture_output=True, text=True, **k)
+
+env = dict(os.environ, ALIASBOX_DOMAINS="notify.maskdomain.local,alt.maskdomain.local", ALIASBOX_HOSTNAME="mx.test.local",
+           ALIASBOX_ENVELOPE_FROM="bounce@example.test", ALIASBOX_RELAY_HOST=f"127.0.0.1:{RELAY}", ALIASBOX_RELAY_TLS="none",
+           ALIASBOX_MAIL_LOG=f"{P}/log/mail.log", ALIASBOX_DATA=f"{P}/ab/data", ALIASBOX_LOG_DIR=f"{P}/ab/log",
+           ALIASBOX_COOKIE_SECURE="false", ALIASBOX_POSTFIX_CONFIG_DIR=f"{P}/etc", ALIASBOX_HTTP_ADDR=f"127.0.0.1:{HTTP}")
+
+def start_relay():
+    f = open(f"{P}/relay.log", "a")
+    p = subprocess.Popen([f"{P}/fakerelay", f":{RELAY}"], stdout=f, stderr=f)
+    procs.append(p); time.sleep(0.4); return p
+
+def relay_lines():
+    try: return [l for l in open(f"{P}/relay.log") if l.startswith("RELAY")]
+    except FileNotFoundError: return []
+
+jar = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+def api(method, path, body=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{HTTP}/api/v1{path}", method=method,
+        data=json.dumps(body).encode() if body is not None else None, headers={"X-AliasBox": "1", "Content-Type": "application/json"})
+    try:
+        with op.open(req, timeout=60) as r: return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e: return e.code, json.loads(e.read() or b"{}")
+
+def send(rcpts, subj="hi", sender="alerts@trading.example", port=SMTP):
+    try:
+        s = smtplib.SMTP("127.0.0.1", port, timeout=20)
+    except smtplib.SMTPConnectError as e:   # refused right at connect (client not allowed)
+        return e.smtp_code, e.smtp_error.decode()
+    try:
+        s.sendmail(sender, rcpts if isinstance(rcpts, list) else [rcpts],
+            f"From: {sender}\r\nTo: {', '.join(rcpts) if isinstance(rcpts, list) else rcpts}\r\nSubject: {subj}\r\nMessage-ID: <{subj}-{time.time()}@t.example>\r\n\r\nbody\r\n")
+        return 250, ""
+    except smtplib.SMTPRecipientsRefused as e: return list(e.recipients.values())[0][0], list(e.recipients.values())[0][1].decode()
+    finally:
+        try: s.quit()
+        except Exception: pass
+
+def wait(cond, secs=30):
+    t = time.time()
+    while time.time() - t < secs:
+        if cond(): return True
+        time.sleep(0.3)
+    return False
+
+def cleanup():
+    for p in procs:
+        try: p.send_signal(signal.SIGTERM)
+        except Exception: pass
+    sh(os.path.join(ROOT, "tools/pftest/instance.sh"), "stop", P)
+
+try:
+    sh(os.path.join(ROOT, "tools/pftest/instance.sh"), "stop", P)
+    shutil.rmtree(P, ignore_errors=True); os.makedirs(f"{P}/ab/data"); os.makedirs(f"{P}/ab/log"); os.makedirs(f"{P}/log")
+    for t, out in (("fakerelay", f"{P}/fakerelay"), (".", f"{P}/aliasbox")):
+        r = sh("go", "build", "-o", out, "./tools/fakerelay" if t == "fakerelay" else ".", cwd=ROOT); assert r.returncode == 0, r.stderr
+    start_relay()
+    ab = subprocess.Popen([f"{P}/aliasbox", "serve"], env=env, stdout=open(f"{P}/ab.log", "w"), stderr=subprocess.STDOUT, cwd=ROOT); procs.append(ab)
+    time.sleep(1.2)
+    r = sh(os.path.join(ROOT, "tools/pftest/instance.sh"), "start", P, str(SMTP), env=env); print(r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr[-300:])
+    pw0 = [l for l in open(f"{P}/ab.log") if "temporary password" in l][0].split()[-1]
+    check("admin login with one-time password", api("POST", "/auth/login", {"username": "admin", "password": pw0})[0] == 200)
+    check("password change", api("POST", "/me/password", {"current": pw0, "new": PW})[0] == 200)
+
+    # --- unauthorized until a source exists
+    code, msg = send("x@notify.maskdomain.local")
+    check("sender IP not in any source is refused (550)", code == 550, (code, msg))
+    check("create source", api("POST", "/sources", {"name": "trading-platform", "cidrs": "127.0.0.1"})[0] == 200)
+    time.sleep(0.5)
+
+    # --- fan-out
+    _, c = api("POST", "/clients", {"ref": "123", "name": "T", "emails": ["real1@email.local", "real2@email.local"], "aliases": ["mask1"]})
+    cid = c["id"]
+    n0 = len(relay_lines()); check("send to masked address", send("mask1@notify.maskdomain.local", "fanout")[0] == 250)
+    check("mail reaches BOTH real addresses via relay, envelope rewritten to bounce address",
+          wait(lambda: any("real1@email.local" in l and "real2@email.local" in l and "from=bounce@example.test" in l for l in relay_lines()[n0:])), relay_lines()[n0:])
+    # second masking domain + second alias for the same client
+    a = api("POST", f"/clients/{cid}/aliases", {"address": "vip@alt.maskdomain.local"}); check("second alias on second domain", a[0] == 200)
+    n0 = len(relay_lines()); send("vip@alt.maskdomain.local", "alt")
+    check("mail to the second alias also fans out", wait(lambda: len(relay_lines()) > n0))
+
+    # --- rejects
+    check("unknown alias -> 550", send("nobody@notify.maskdomain.local")[0] == 550)
+    check("foreign domain is refused with a 5xx (not an open relay)", 500 <= send("victim@gmail.com")[0] < 600)
+
+    # --- disabled client: sender sees 250, nothing relayed, drop is logged
+    api("PATCH", f"/clients/{cid}", {"disabled": True}); n0 = len(relay_lines())
+    check("disabled client: sender still gets 250", send("mask1@notify.maskdomain.local", "disabled")[0] == 250)
+    time.sleep(2.5)
+    check("disabled client: nothing reached the relay", len(relay_lines()) == n0)
+    ml = open(f"{P}/log/mail.log").read()
+    check("disabled client: Postfix log shows the discard with orig_to", "discard.aliasbox.invalid" in ml and "orig_to=<mask1@notify.maskdomain.local>" in ml)
+    act = "".join(open(f"{P}/ab/log/" + f).read() for f in os.listdir(f"{P}/ab/log") if f.startswith("activity"))
+    check("disabled client: AliasBox activity log records ignored_disabled with client ref", '"action":"mail.ignored_disabled"' in act and '"client":"123"' in act)
+    api("PATCH", f"/clients/{cid}", {"disabled": False})
+    n0 = len(relay_lines()); send("mask1@notify.maskdomain.local", "reenabled"); check("re-enabled client receives again", wait(lambda: len(relay_lines()) > n0))
+
+    # --- log search
+    time.sleep(1)
+    code, s = api("GET", "/logs/search?q=real2@email.local")
+    tx = s.get("transactions", [])
+    check("log search by REAL address finds the deliveries", code == 200 and len(tx) >= 3, (code, len(tx)))
+    t0 = [t for t in tx if t["to"] and t["to"][0]["orig_to"] == "mask1@notify.maskdomain.local"]
+    check("search result joins queue id, client IP, original sender, relay answer",
+          bool(t0) and "127.0.0.1" in t0[0]["client_ip"] and t0[0]["sender"] == "alerts@trading.example" and t0[0]["to"][0]["status"] == "sent", t0[:1])
+    check("search by alias", len(api("GET", "/logs/search?q=mask1@notify.maskdomain.local")[1]["transactions"]) >= 3)
+    check("search by sender", len(api("GET", "/logs/search?q=alerts@trading.example")[1]["transactions"]) >= 3)
+    check("search by client IP over an explicit range", len(api("GET", "/logs/search?q=127.0.0.1&from=" + time.strftime("%Y-%m-%d", time.gmtime(time.time() - 5 * 86400)))[1]["transactions"]) >= 3)
+    rej = api("GET", "/logs/search?q=nobody@notify.maskdomain.local")[1]
+    check("search finds rejected attempts (no queue id)", len(rej.get("events", [])) >= 1)
+
+    # --- queue: relay down -> deferred -> visible -> cancelled on disable
+    for p in list(procs):
+        if p.args and "fakerelay" in str(p.args): p.terminate()
+    time.sleep(0.5)
+    _, c2 = api("POST", "/clients", {"ref": "200", "emails": ["only.one@example.org"]})
+    _, c3 = api("POST", "/clients", {"ref": "300", "emails": ["other.one@example.org"]})
+    send("200@notify.maskdomain.local", "queued-solo"); send(["200@notify.maskdomain.local", "300@notify.maskdomain.local"], "queued-shared")
+    check("relay down: mail waits in the Postfix queue", wait(lambda: sum(api("GET", "/queue")[1].get("counts", {}).values()) >= 2, 20), api("GET", "/queue")[1].get("counts"))
+    code, q = api("GET", "/queue?q=only.one@example.org")
+    check("queue view lists the waiting message with its recipient and reason", code == 200 and len(q["items"]) >= 2 and q["items"][0]["recipients"][0]["address"] == "only.one@example.org", q)
+    code, d = api("PATCH", f"/clients/{c2['id']}", {"disabled": True})
+    time.sleep(1)
+    left = api("GET", "/queue?q=only.one@example.org")[1]["items"]
+    # the solo message is gone; the shared one (also addressed to client 300) must survive
+    check("disabling a client cancels queued mail addressed ONLY to them", len(left) == 1, [i["queue_id"] for i in left])
+    check("mail shared with another client is left alone", len(left) == 1 and len(left[0]["recipients"]) == 2)
+    check("cancel result is reported in the audit log", any('"cancelled":1' in json.dumps(i["detail"]).replace(" ", "") for i in api("GET", "/audit?action=client.disable")[1]["items"]))
+    # relay back: the surviving message is delivered
+    start_relay(); sh("postqueue", "-c", f"{P}/etc", "-f")
+    n0 = len(relay_lines())
+    check("after the relay returns the remaining mail is delivered", wait(lambda: any("other.one@example.org" in l for l in relay_lines()), 40))
+
+    # --- throughput through real Postfix
+    api("PATCH", f"/clients/{c2['id']}", {"disabled": False})
+    N, T = 3000, 10; n0 = len(relay_lines()); t0 = time.time(); errs = []
+    def worker():
+        s = smtplib.SMTP("127.0.0.1", SMTP, timeout=60)
+        for i in range(N // T):
+            try: s.sendmail("load@trading.example", ["mask1@notify.maskdomain.local"], "From: load@trading.example\r\nTo: mask1@notify.maskdomain.local\r\nSubject: load\r\n\r\n" + "x" * 60 + "\r\n")
+            except Exception as e: errs.append(repr(e))
+        s.quit()
+    th = [threading.Thread(target=worker) for _ in range(T)]; [x.start() for x in th]; [x.join() for x in th]
+    intake = time.time() - t0
+    ok = wait(lambda: len(relay_lines()) - n0 >= N, 120)  # one relay transaction per message (2 recipients batched)
+    total = time.time() - t0
+    print(f"INFO  {N} messages accepted in {intake:.1f}s = {N/intake*3600:,.0f}/hour intake; all delivered to relay in {total:.1f}s = {N/total*3600:,.0f}/hour end-to-end; errors={len(errs)}")
+    check("load: no SMTP errors and everything delivered", not errs and ok, (len(errs), len(relay_lines()) - n0))
+    check("load: end-to-end rate above the 300,000/hour target", N / total * 3600 > 300000, f"{N/total*3600:,.0f}/h")
+    st = api("GET", "/stats")[1]
+    check("dashboard counters come from the Postfix log", st["last_hour"].get("mail.relayed", 0) >= N, st["last_hour"])
+    ok2, v = api("GET", "/audit/verify"); check("admin audit chain intact", v.get("ok") is True, v)
+finally:
+    cleanup()
+print("\n%d check(s) failed" % len(fails) if fails else "\nALL CHECKS PASSED")
+sys.exit(1 if fails else 0)

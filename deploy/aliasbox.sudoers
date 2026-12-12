@@ -1,0 +1,6 @@
+# /etc/sudoers.d/aliasbox  (mode 0440) - exactly what the AliasBox service may run as root. No -c, no other options.
+Defaults:aliasbox !requiretty
+aliasbox ALL=(root) NOPASSWD: /usr/sbin/postqueue -j, \
+                              /usr/sbin/postqueue -i [0-9A-Za-z]*, \
+                              /usr/sbin/postsuper -d [0-9A-Za-z]*, \
+                              /usr/sbin/postsuper -d -

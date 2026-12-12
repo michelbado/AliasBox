@@ -1,0 +1,4 @@
+aliasbox
+data/
+*.db
+master.key

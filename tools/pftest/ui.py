@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Browser regression test of the admin UI (Playwright + Chromium) against AliasBox + a private Postfix.
+   python3 tools/pftest/ui.py [screenshot_dir]      (run as root; see tools/pftest/instance.sh)"""
+import json, os, shutil, signal, smtplib, subprocess, sys, time, urllib.request, http.cookiejar
+from playwright.sync_api import sync_playwright
+
+ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", ".."))
+P = "/var/tmp/aliasbox-ui"; SMTP, RELAY, HTTP = 2527, 2628, 8081
+SHOTS = sys.argv[1] if len(sys.argv) > 1 else None
+PW = "a-Very-Long-Passw0rd!"; procs, fails = [], []
+GMAIL, HOTMAIL = "jane.doe@gmail.com", "jane.doe@hotmail.com"   # generic sample destinations
+
+
+def check(n, c, x=""):
+    print(("PASS  " if c else "FAIL  ") + n + ((" -> " + str(x)) if (x and not c) else ""))
+    if not c:
+        fails.append(n)
+
+
+def sh(*a, **k):
+    return subprocess.run(a, capture_output=True, text=True, **k)
+
+
+env = dict(os.environ, ALIASBOX_DOMAINS="clients.example.test", ALIASBOX_HOSTNAME="mx.test.local", ALIASBOX_ENVELOPE_FROM="bounce@example.test",
+           ALIASBOX_RELAY_HOST=f"127.0.0.1:{RELAY}", ALIASBOX_RELAY_TLS="none", ALIASBOX_MAIL_LOG=f"{P}/log/mail.log", ALIASBOX_DATA=f"{P}/ab/data",
+           ALIASBOX_LOG_DIR=f"{P}/ab/log", ALIASBOX_COOKIE_SECURE="false", ALIASBOX_POSTFIX_CONFIG_DIR=f"{P}/etc", ALIASBOX_HTTP_ADDR=f"127.0.0.1:{HTTP}",
+           ALIASBOX_MAP_ADDR="127.0.0.1:9011", ALIASBOX_POLICY_ADDR="127.0.0.1:9012")
+jar = http.cookiejar.CookieJar()
+op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+
+
+def api(m, path, body=None):
+    r = urllib.request.Request(f"http://127.0.0.1:{HTTP}/api/v1{path}", method=m, data=json.dumps(body).encode() if body is not None else None,
+                               headers={"X-AliasBox": "1", "Content-Type": "application/json"})
+    with op.open(r, timeout=30) as x:
+        return json.loads(x.read() or b"{}")
+
+
+try:
+    sh(os.path.join(ROOT, "tools/pftest/instance.sh"), "stop", P)
+    shutil.rmtree(P, ignore_errors=True)
+    for d in ("ab/data", "ab/log", "log"):
+        os.makedirs(f"{P}/{d}")
+    sh("go", "build", "-o", f"{P}/fakerelay", "./tools/fakerelay", cwd=ROOT)
+    sh("go", "build", "-o", f"{P}/aliasbox", ".", cwd=ROOT)
+    procs.append(subprocess.Popen([f"{P}/fakerelay", f":{RELAY}"], stdout=open(f"{P}/relay.log", "w"), stderr=subprocess.STDOUT))
+    procs.append(subprocess.Popen([f"{P}/aliasbox", "serve"], env=env, stdout=open(f"{P}/ab.log", "w"), stderr=subprocess.STDOUT))
+    time.sleep(1.2)
+    sh(os.path.join(ROOT, "tools/pftest/instance.sh"), "start", P, str(SMTP), env=env)
+    pw0 = [l for l in open(f"{P}/ab.log") if "temporary password" in l][0].split()[-1]
+    # seed through the API; the screens themselves are exercised in the browser below
+    api("POST", "/auth/login", {"username": "admin", "password": pw0})
+    api("POST", "/me/password", {"current": pw0, "new": PW})
+    api("POST", "/sources", {"name": "sample-platform", "cidrs": "127.0.0.1"})
+    api("POST", "/clients", {"ref": "123", "name": "Sample Account", "emails": [GMAIL, HOTMAIL]})
+    api("POST", "/users", {"username": "auditor1", "role": "auditor", "password": "auditor-temp-pass-1"})
+    time.sleep(0.5)
+    for i in range(3):
+        s = smtplib.SMTP("127.0.0.1", SMTP)
+        s.sendmail("alerts@platform.example", ["123@clients.example.test"],
+                   f"From: alerts@platform.example\r\nTo: 123@clients.example.test\r\nSubject: n{i}\r\n\r\nx\r\n")
+        s.quit()
+    time.sleep(2)
+
+    errors = []
+    with sync_playwright() as pw:
+        b = pw.chromium.launch(args=["--no-sandbox"])
+        pg = b.new_page(viewport={"width": 1300, "height": 900})
+        pg.on("console", lambda m: errors.append(m.text) if m.type in ("error", "warning") else None)
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        if SHOTS:
+            os.makedirs(SHOTS, exist_ok=True)
+        shot = lambda n: pg.screenshot(path=f"{SHOTS}/{n}.png") if SHOTS else None
+
+        pg.goto(f"http://127.0.0.1:{HTTP}/")
+        pg.wait_for_selector("input")
+        check("login page renders", "AliasBox" in pg.inner_text("body"))
+        shot("1-login")
+        # a new user is forced to choose a password
+        pg.fill("input >> nth=0", "auditor1")
+        pg.fill("input[type=password]", "auditor-temp-pass-1")
+        pg.click("button")
+        pg.wait_for_selector("text=Choose a new password")
+        check("forced password change screen for a new user", True)
+        f = pg.locator("input[type=password]")
+        f.nth(0).fill("auditor-temp-pass-1")
+        f.nth(1).fill("auditor-new-password-22")
+        f.nth(2).fill("auditor-new-password-22")
+        pg.click("button")
+        pg.wait_for_selector("nav")
+        nav = pg.inner_text("nav")
+        check("auditor sees read-only sections and not Users/Sources", "Log search" in nav and "Audit log" in nav and "Users" not in nav and "Sources" not in nav, nav)
+        pg.click("nav >> text=Clients")
+        pg.wait_for_selector("td:has-text('Sample Account')")
+        txt = pg.inner_text("tbody")
+        check("auditor sees only masked destinations", "j***@gmail.com" in txt and GMAIL not in txt, txt[:200])
+        check("auditor has no 'New client' button", pg.locator("text=New client").count() == 0)
+        pg.click("nav >> text=Log search")
+        pg.fill("input >> nth=0", GMAIL)
+        pg.click("button:has-text('Search')")
+        pg.wait_for_selector("text=message(s)")
+        body = pg.inner_text("main")
+        check("log search shows 3 messages with status and relay answer", "3 message(s)" in body and "sent" in body and "250 2.0.0 OK" in body, body[:300])
+        results = body + " ".join(pg.locator("main details").all_text_contents())   # visible table + collapsed raw log lines
+        check("auditor's log search masks the real address everywhere in the results", "j***@gmail.com" in results and GMAIL not in results, results[:300])
+        shot("2-log-search-auditor")
+        pg.click("button:has-text('Sign out')")
+        pg.wait_for_selector("input")
+
+        # superadmin
+        pg.fill("input >> nth=0", "admin")
+        pg.fill("input[type=password]", PW)
+        pg.click("button")
+        pg.wait_for_selector("nav")
+        pg.wait_for_selector(".stat")
+        check("dashboard has counters", "delivered to relay" in pg.inner_text("main"))
+        check("no stray 'false' text on the dashboard", "false" not in pg.inner_text("main").split("\n"), pg.inner_text("main"))
+        shot("3-dashboard")
+        pg.click("nav >> text=Clients")
+        pg.fill("input >> nth=0", HOTMAIL)
+        pg.wait_for_selector("td:has-text('Sample Account')")
+        check("search by a full real address finds the client", pg.locator("tbody tr").count() == 1)
+        pg.click("button:has-text('Open')")
+        pg.wait_for_selector("dialog textarea")
+        check("admin sees real addresses in the client dialog", GMAIL in pg.input_value("dialog textarea"))
+        check("no stray 'false' text in the client dialog", "false" not in pg.inner_text("dialog").split("\n"), pg.inner_text("dialog"))
+        pg.fill("dialog textarea", f"{GMAIL}\n{HOTMAIL}\nthird@example.org")
+        pg.click("dialog button:has-text('Save')")
+        pg.wait_for_selector("dialog >> text=Saved")
+        pg.click("dialog button:has-text('Disable client')")
+        pg.wait_for_selector("dialog >> text=Enable client")
+        shot("4-client-dialog")
+        pg.click("dialog button:has-text('Close')")
+        pg.wait_for_selector("td .tag:has-text('disabled')")
+        check("client shows as disabled in the list", True)
+        pg.click("nav >> text=Recent activity")
+        pg.wait_for_selector("td:has-text('mail.')")
+        check("recent activity lists policy decisions", "mail.rcpt_accepted" in pg.inner_text("main") or "mail.received" in pg.inner_text("main"))
+        pg.click("nav >> text=Queue")
+        pg.wait_for_selector("text=Refresh")
+        check("queue page renders with Postfix", "Queue is empty" in pg.inner_text("main") or "deferred" in pg.inner_text("main"), pg.inner_text("main")[:200])
+        pg.click("nav >> text=Audit log")
+        pg.wait_for_selector("td:has-text('client.')")
+        check("audit log shows the disable action", "client.disable" in pg.inner_text("main"))
+        pg.click("button:has-text('Verify integrity')")
+        pg.wait_for_selector("text=audit chain intact")
+        check("audit integrity check from the UI", True)
+        pg.click("nav >> text=Sources")
+        pg.wait_for_selector("td:has-text('sample-platform')")
+        check("sources page lists the platform", True)
+        pg.click("nav >> text=Users")
+        pg.wait_for_selector("td:has-text('auditor1')")
+        check("users page lists users", True)
+        shot("5-users")
+        pg.click("nav >> text=API keys")
+        pg.wait_for_selector("h3:has-text('API keys')")
+        check("api keys page renders", True)
+        b.close()
+    csp = [e for e in errors if "Content Security Policy" in e or "Refused" in e]
+    check("no CSP violations in the browser console", not csp, csp[:3])
+    check("no JavaScript errors or console errors", not errors, errors[:5])
+finally:
+    for p in procs:
+        try:
+            p.send_signal(signal.SIGTERM)
+        except Exception:
+            pass
+    sh(os.path.join(ROOT, "tools/pftest/instance.sh"), "stop", P)
+print("\n%d check(s) failed" % len(fails) if fails else "\nALL UI CHECKS PASSED")
+sys.exit(1 if fails else 0)

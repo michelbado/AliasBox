@@ -1,0 +1,32 @@
+[Unit]
+Description=AliasBox mail masking gateway (alias lookup + sender policy for Postfix, API and UI)
+After=network-online.target
+Wants=network-online.target
+Before=postfix.service
+
+[Service]
+User=aliasbox
+Group=aliasbox
+EnvironmentFile=/etc/aliasbox/aliasbox.env
+ExecStart=/usr/local/bin/aliasbox serve
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+LimitNOFILE=65536
+UMask=0027
+# Hardening. NoNewPrivileges is OFF on purpose: the service calls "sudo postqueue/postsuper" (see aliasbox.sudoers)
+# to show and cancel queued mail. Everything else stays locked down.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ReadWritePaths=/var/lib/aliasbox /var/log/aliasbox /var/log/postfix /var/spool/postfix
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

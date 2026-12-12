@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily Postfix mail log rotation
+
+[Timer]
+OnCalendar=*-*-* 00:00:05
+Persistent=true
+
+[Install]
+WantedBy=timers.target

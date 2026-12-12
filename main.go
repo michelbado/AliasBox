@@ -1,0 +1,167 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+var version = "0.1.0"
+
+type App struct {
+	cfg   *Config
+	db    *DB
+	keys  *Keys
+	audit *Auditor
+	src   *Sources
+	act   *ActLog
+	cnt   *Counters
+	lg    *loginLimiter
+}
+
+func main() {
+	cmd := "serve"
+	if len(os.Args) > 1 {
+		cmd = os.Args[1]
+	}
+	if cmd == "version" {
+		fmt.Println("aliasbox", version)
+		return
+	}
+	cfg, err := loadConfig()
+	if err != nil {
+		log.Fatalf("config: %v", err)
+	}
+	db, err := openDB(cfg.DataDir)
+	if err != nil {
+		log.Fatalf("database: %v", err)
+	}
+	au, err := newAuditor(db)
+	if err != nil {
+		log.Fatalf("audit: %v", err)
+	}
+	a := &App{cfg: cfg, db: db, keys: newKeys(cfg.MasterKey), audit: au, lg: newLoginLimiter(), cnt: newCounters()}
+	a.src = &Sources{db: db}
+	a.act = newActLog(cfg.LogDir, a.cnt)
+
+	switch cmd {
+	case "reset-password": // aliasbox reset-password <username>   (local recovery, audited)
+		if len(os.Args) < 3 {
+			log.Fatal("usage: aliasbox reset-password <username>")
+		}
+		pw := randSecret(20)
+		h, _ := bcrypt.GenerateFromPassword([]byte(pw), 12)
+		res, err := db.w.Exec(`UPDATE users SET pass_hash=?, must_change=1, disabled=0 WHERE username=?`, string(h), os.Args[2])
+		if n, _ := res.RowsAffected(); err != nil || n == 0 {
+			log.Fatalf("user not found")
+		}
+		db.w.Exec(`DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE username=?)`, os.Args[2])
+		au.LogSync(Event{Kind: "admin", Actor: "local-cli", IP: "-", Action: "user.password_reset_cli", Object: os.Args[2]})
+		fmt.Printf("new temporary password for %s: %s\n(must be changed at next login)\n", os.Args[2], pw)
+		au.Close()
+		a.act.Close()
+		db.Close()
+		return
+	case "serve":
+	default:
+		log.Fatalf("unknown command %q (serve | reset-password <user> | version)", cmd)
+	}
+
+	if len(cfg.Domains) == 0 {
+		log.Fatal("ALIASBOX_DOMAINS is required (e.g. clients.example.com)")
+	}
+	if err := a.bootstrapAdmin(); err != nil {
+		log.Fatalf("bootstrap: %v", err)
+	}
+	if err := a.src.Reload(); err != nil {
+		log.Fatalf("sources: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	mapLn, err := net.Listen("tcp", cfg.MapAddr)
+	if err != nil {
+		log.Fatalf("socketmap listen %s: %v", cfg.MapAddr, err)
+	}
+	polLn, err := net.Listen("tcp", cfg.PolicyAddr)
+	if err != nil {
+		log.Fatalf("policy listen %s: %v", cfg.PolicyAddr, err)
+	}
+	go a.serveMap(mapLn)
+	go a.servePolicy(polLn)
+	go a.tailMailLog(ctx)
+	go func() { // housekeeping: compress/expire activity logs, drop expired sessions
+		for {
+			maintainActLogs(cfg.LogDir, cfg.RetainDays, cfg.CompressAfter)
+			maintainMailLogs(cfg.MailLog, cfg.CompressAfter, cfg.RetainDays)
+			a.db.w.Exec(`DELETE FROM sessions WHERE expires_at<?`, time.Now().Unix())
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Hour):
+			}
+		}
+	}()
+	httpSrv := a.newHTTPServer()
+	go func() {
+		var err error
+		if cfg.HTTPCert != "" {
+			err = httpSrv.ListenAndServeTLS(cfg.HTTPCert, cfg.HTTPKey)
+		} else {
+			err = httpSrv.ListenAndServe()
+		}
+		if err != http.ErrServerClosed {
+			log.Fatalf("http: %v", err)
+		}
+	}()
+	go func() { // keep the in-memory source list fresh even if changed by another process
+		for ctx.Err() == nil {
+			time.Sleep(30 * time.Second)
+			a.src.Reload()
+		}
+	}()
+	au.Log(Event{Kind: "admin", Actor: "system", IP: "-", Action: "system.start", Object: "aliasbox", Detail: map[string]any{"version": version}})
+	log.Printf("AliasBox %s up: socketmap %s, policy %s, http %s, domains %v", version, cfg.MapAddr, cfg.PolicyAddr, cfg.HTTPAddr, cfg.Domains)
+
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	<-sig
+	log.Print("shutting down...")
+	sc, sdone := context.WithTimeout(context.Background(), 20*time.Second)
+	defer sdone()
+	mapLn.Close()
+	polLn.Close()
+	httpSrv.Shutdown(sc)
+	cancel()
+	au.Log(Event{Kind: "admin", Actor: "system", IP: "-", Action: "system.stop", Object: "aliasbox"})
+	a.act.Close()
+	au.Close()
+	db.Close()
+}
+
+// bootstrapAdmin creates the first superadmin with a random one-time password printed to stdout.
+func (a *App) bootstrapAdmin() error {
+	var n int
+	if err := a.db.w.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	pw := randSecret(20)
+	h, _ := bcrypt.GenerateFromPassword([]byte(pw), 12)
+	if _, err := a.db.w.Exec(`INSERT INTO users(username,pass_hash,role,must_change,created_at) VALUES('admin',?,'superadmin',1,?)`, string(h), time.Now().Unix()); err != nil {
+		return err
+	}
+	a.audit.LogSync(Event{Kind: "admin", Actor: "system", IP: "-", Action: "user.create", Object: "admin", Detail: map[string]any{"role": "superadmin", "bootstrap": true}})
+	fmt.Printf("\n=== FIRST RUN ===\nsuperadmin user: admin\ntemporary password: %s\n(change it at first login; this is shown only once)\n=================\n\n", pw)
+	return nil
+}

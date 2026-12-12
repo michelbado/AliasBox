@@ -1,0 +1,96 @@
+# AliasBox
+
+Mail masking gateway. Your platforms keep `123@clients.example.com`; AliasBox makes sure the mail reaches the client's real address(es) through an upstream relay (SMTP2GO).
+
+```
+platform --SMTP--> [ Postfix ] --SMTP--> SMTP2GO --> real inboxes
+                     |   ^  
+   socketmap: alias -> destinations      policy: who may send, log decisions
+                     v   |
+                 [ AliasBox: Go service ]  --  REST API + web UI, users/roles, hash-chained admin audit,
+                                                alias database (SQLite), log search (ripgrep)
+```
+
+**Postfix** does what it is good at: SMTP, queue, retries, TLS, delivery. **AliasBox** is a small local service Postfix asks two questions
+(1. "where does this alias go?"  2. "may this IP send, and is this recipient known?") plus everything you operate it with.
+
+## Behaviour
+
+| Situation | What the sender sees | Where it is recorded |
+|---|---|---|
+| Sender IP not in any *source* | `550` at connect | AliasBox activity log `mail.rejected_unauthorized` + Postfix log |
+| Recipient not on our domains | `554/550` (never an open relay) | Postfix log, activity log |
+| Unknown alias | `550 5.1.1` | Postfix log, activity log `mail.rejected_unknown_alias` |
+| Alias or client **disabled** | `250` (indistinguishable from success) | activity log `mail.ignored_disabled`; Postfix log `status=sent (discard.aliasbox.invalid)` with `orig_to=<alias>` |
+| Client has no destination yet | `250`, dropped | `mail.ignored_no_target` |
+| Active alias | `250` | `mail.received` (client IP, original sender, queue id), Postfix `to=<real>, orig_to=<alias>, status=sent (relay answer)` |
+
+* One alias → many real destinations; Postfix delivers each separately (retries independently, one SMTP transaction to the relay).
+* Only the **envelope** sender is rewritten (to `ALIASBOX_ENVELOPE_FROM`); headers (From/To/Reply-To) are untouched, so replies go wherever the platform's Reply-To points. The real address exists only in the envelope.
+* Disabling a client also deletes queued messages addressed *only* to them (`postsuper -d`); a message that is also addressed to other clients is left alone and counted (`left_shared`). Disabling a single alias applies to mail received from then on.
+* Destinations on our own masking domains are refused (mail loops).
+* Sender authentication is by **source IP/CIDR** (UI: Sources). SMTP AUTH for senders is not supported (backlog).
+
+## Built for millions of clients
+
+* Lists are never enumerated: **search + keyset paging** (`after_id`), no OFFSET, no per-request COUNT. Search by masked address (exact or prefix), ref (prefix), name (prefix), or a **full real e-mail** (blind index; real addresses are encrypted so there is no substring search by design).
+* Measured with **1,000,000 clients / 1,000,000 masked addresses / 1,000,000 destinations** (`TestSearchStaysFastWithMillionsOfRows`, ALIASBOX_SCALE=1000000): every list/search call 1–100 ms; a Postfix alias lookup ≈ 0.25 ms.
+* `POST /clients/bulk` imports up to 5000 clients per call in one transaction (atomic, one audit entry).
+
+## Log search (`Log search` page / `GET /api/v1/logs/search?q=&from=&to=`)
+
+Type an address, IP, sender or queue id and a date range (default 7 days, up to `ALIASBOX_RETAIN_DAYS`, 60 is fine). AliasBox greps the Postfix log and its own activity log with **ripgrep** (fixed-string, case-insensitive, parallel, reads `.gz`), collects the queue ids of the hits and fetches the complete history of each message (also from neighbouring days, because a message can span midnight). Result per message: time, queue id, client IP, original sender, masked address → real address, status and the relay's answer, plus the raw lines. Searching is audited. Roles without address-reveal see real addresses masked in results.
+
+Speed (4 cores, synthetic Postfix log of ~1 GB/day ≈ 1.3 M mails/day ≈ 54 k mails/hour; time to scan 8 days): **plain text 2.2 s, gzip 14 s**. gzip decompression is the bottleneck, so the newest `ALIASBOX_COMPRESS_AFTER_DAYS` (default 7) days stay plain. Rough planning for a 60-day search: `days × GB/day ÷ ~3 GB/s` plain, `÷ ~0.6 GB/s` gzip. At the full 300 k mails/hour sustained (~6 GB/day) a 60-day search of *everything* takes minutes; a result that hits the time limit says how far back it got (`searched_back_to`). A per-day token index that skips days an address never appeared in is on the backlog.
+
+## Security / privacy
+
+* Real destination addresses are AES-256-GCM encrypted in the database (key derived from `DATA/master.key` or `ALIASBOX_MASTER_KEY` — **back it up separately**). Postfix itself necessarily logs and queues real addresses in clear text; protect the disks (full-disk encryption) and the log directory (mode 0640/2770, group `aliasbox`).
+* Auditors (and API keys with role `integration`) see masked addresses everywhere, including log search. Every reveal of a client's real addresses by an admin is audited.
+* **Administrative audit log** (SQLite, append-only hash chain; `GET /api/v1/audit/verify` pinpoints tampering): logins, failed logins, every change, denied requests, searches, reveals. Mail traffic is *not* in SQLite — it is in the searchable log files.
+* Not an open relay: only configured source IPs, only for configured domains; nothing else is relayed.
+* UI/API: bcrypt passwords, forced change at first login, login throttling, sessions in `HttpOnly; SameSite=Strict` cookies, CSRF header, strict CSP, last-superadmin protection, API keys stored hashed and shown once.
+* Roles: `superadmin` (everything) · `admin` (clients, queue, activity, log search, reveal) · `auditor` (read-only, masked, audit log) · `integration` (API-key role: manage clients, no reveal).
+
+## Install / upgrade (Debian/Ubuntu)
+
+```
+sudo ./deploy/install.sh               # first run creates /etc/aliasbox/aliasbox.env and stops
+sudoedit /etc/aliasbox/aliasbox.env    # domain(s), host name, relay credentials
+sudo ./deploy/install.sh               # builds, installs Postfix + ripgrep, configures Postfix, starts everything
+journalctl -u aliasbox | grep -A3 "FIRST RUN"      # one-time admin password
+```
+Re-running the script is the upgrade (database migrations are automatic; a snapshot is taken if `sqlite3` is installed). Lost admin password: `sudo -u aliasbox env $(xargs < /etc/aliasbox/aliasbox.env) aliasbox reset-password admin`.
+
+DNS: MX of each masking domain → this host, port 25 reachable by your platforms. At the relay: verify the sender domain of `ALIASBOX_ENVELOPE_FROM`. Add each platform's IP under Sources.
+
+## API (JSON, `/api/v1`, `Authorization: Bearer abk_…` or UI session cookie)
+
+```
+POST   /clients            {"ref":"123","name":"..","emails":["a@gmail.com","b@hotmail.com"],"aliases":["123"]}   aliases default to ref
+POST   /clients/bulk       {"items":[{...},{...}],"skip_existing":true}                 ≤ 5000 per call, atomic
+GET    /clients?q=&status=active|disabled&limit=&after_id=      search + keyset paging (has_more, next_after_id)
+GET    /clients/{id}       PATCH {"emails":[..],"name":"..","disabled":true}     DELETE (erases real addresses)
+GET    /clients/{id}/aliases?after_id=      POST /clients/{id}/aliases {"address":"alt"}
+PATCH  /aliases/{id} {"address":"..","disabled":true}      DELETE /aliases/{id}
+GET    /logs/search?q=&from=YYYY-MM-DD&to=YYYY-MM-DD      GET /activity?ip=&alias=&action=&q=      GET /stats
+GET    /queue?queue=&q=&limit=      POST /queue/{id}/retry|cancel          (Postfix queue)
+GET    /audit?...          GET /audit/verify
+users, sources (allowed sender IPs), apikeys: GET/POST/PATCH/DELETE (superadmin)
+```
+
+## Tests
+
+```
+go test ./...                     # unit + API + log search + 200k-row scale test (ALIASBOX_SCALE=1000000 for the full size)
+sudo python3 tools/pftest/e2e.py  # real Postfix (private instance) + AliasBox + fake relay: fan-out, rejects, disabled, log search, queue cancel, 3000-message load
+sudo python3 tools/pftest/ui.py   # Chromium (Playwright) walks the admin UI, checks masking, CSP and console errors
+```
+The harness runs a private Postfix instance under `/var/tmp` on non-standard ports; it does not touch `/etc/postfix` or port 25.
+
+## Honest limits
+
+* Not yet tested against the real SMTP2GO account, nor the install script / systemd unit / sudo rule on a clean host.
+* Log search over 60 days at the full 300 k/hour is slow without an index (see above).
+* No SMTP AUTH for senders (IP allowlist only), no 2FA, no DSN/bounce webhook processing, no outbound DKIM (the relay signs).
+* Postfix bounce notices for undeliverable mail go to `ALIASBOX_ENVELOPE_FROM`; make sure that mailbox exists or is handled at the relay.

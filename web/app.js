@@ -1,0 +1,320 @@
+'use strict';
+// AliasBox admin UI. All dynamic text goes through textContent (never innerHTML) to stay XSS-safe.
+const $app = document.getElementById('app');
+// replaceChildren() would render a conditional "cond && element" that is false as the text "false"; drop those.
+const _replaceChildren = Element.prototype.replaceChildren;
+Element.prototype.replaceChildren = function (...kids) { return _replaceChildren.apply(this, kids.flat().filter(k => k != null && k !== false)); };
+let me = null, view = 'dashboard';
+
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'on') for (const [ev, fn] of Object.entries(v)) e.addEventListener(ev, fn);
+    else if (k === 'class') e.className = v;
+    else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+  return e;
+}
+async function api(method, path, body) {
+  const r = await fetch('/api/v1' + path, {
+    method, credentials: 'same-origin',
+    headers: { 'X-AliasBox': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let data = {};
+  try { data = await r.json(); } catch (_) {}
+  if (r.status === 401 && path !== '/auth/login' && path !== '/me') { me = null; render(); throw new Error('session expired'); }
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
+const can = p => me && me.permissions.includes(p);
+const fmt = ms => ms ? new Date(ms).toLocaleString() : '-';
+const fmtS = s => s ? new Date(s * 1000).toLocaleString() : '-';
+function notice(box, text, ok) { box.replaceChildren(h('div', { class: 'msg ' + (ok ? 'ok' : 'err') }, text)); }
+const guard = (box, fn) => async (...a) => { try { await fn(...a); } catch (e) { notice(box, e.message); } };
+
+// ---------- shell ----------
+const NAV = [['dashboard', 'Dashboard', 'stats:read'], ['clients', 'Clients', 'clients:read'], ['logs', 'Log search', 'logs:search'],
+  ['activity', 'Recent activity', 'activity:read'], ['queue', 'Queue', 'queue:read'], ['audit', 'Audit log', 'audit:read'], ['users', 'Users', 'users:manage'],
+  ['sources', 'Sources', 'sources:manage'], ['keys', 'API keys', 'keys:manage'], ['account', 'Account', '']];
+
+async function render() {
+  if (!me) { try { const s = await api('GET', '/session'); me = s.authenticated ? s : null; } catch (_) { me = null; } }
+  if (!me) return loginView();
+  if (me.must_change) return passwordView(true);
+  const main = h('main');
+  const nav = h('nav', {}, NAV.filter(n => !n[2] || can(n[2])).map(([k, label]) =>
+    h('a', { class: k === view ? 'on' : '', on: { click: () => { view = k; render(); } } }, label)));
+  $app.replaceChildren(h('header', {}, h('span', { class: 'brand' }, 'AliasBox'), nav,
+    h('span', { class: 'mut' }, me.username + ' · ' + me.role),
+    h('button', { class: 'sec', on: { click: async () => { try { await api('POST', '/auth/logout'); } catch (_) {} me = null; render(); } } }, 'Sign out')), main);
+  const v = { dashboard, clients, logs: logSearch, activity: activityView, audit: () => auditView('audit'), queue, users, sources, keys, account: m => passwordView(false, m) }[view];
+  try { await v(main); } catch (e) { main.replaceChildren(h('div', { class: 'msg err' }, e.message)); }
+}
+
+function loginView() {
+  const box = h('div');
+  const u = h('input', { autocomplete: 'username', required: true }), p = h('input', { type: 'password', autocomplete: 'current-password', required: true });
+  const f = h('form', { class: 'card login', on: { submit: guard(box, async ev => {
+    ev.preventDefault();
+    await api('POST', '/auth/login', { username: u.value, password: p.value });
+    me = null; view = 'dashboard'; render();
+  }) } }, h('h2', {}, 'AliasBox'), box, h('label', {}, 'Username', u), h('p'), h('label', {}, 'Password', p), h('p'), h('button', {}, 'Sign in'));
+  $app.replaceChildren(f); u.focus();
+}
+
+function passwordView(forced, main) {
+  const box = h('div');
+  const cur = h('input', { type: 'password', autocomplete: 'current-password' }), n1 = h('input', { type: 'password', autocomplete: 'new-password' }), n2 = h('input', { type: 'password', autocomplete: 'new-password' });
+  const f = h('form', { class: 'card' + (forced ? ' login' : ''), on: { submit: guard(box, async ev => {
+    ev.preventDefault();
+    if (n1.value !== n2.value) throw new Error('new passwords do not match');
+    await api('POST', '/me/password', { current: cur.value, new: n1.value });
+    if (forced) { me = null; render(); } else { notice(box, 'Password changed', true); [cur, n1, n2].forEach(i => i.value = ''); }
+  }) } }, h('h2', {}, forced ? 'Choose a new password' : 'Change password'), box,
+  h('label', {}, 'Current password', cur), h('p'), h('label', {}, 'New password (min 12 characters)', n1), h('p'), h('label', {}, 'Repeat new password', n2), h('p'), h('button', {}, 'Change password'));
+  if (forced) $app.replaceChildren(f); else main.replaceChildren(f);
+}
+
+// ---------- dashboard ----------
+async function dashboard(main) {
+  const s = await api('GET', '/stats');
+  const lh = s.last_hour || {}, q = s.queue || {};
+  const st = (n, l) => h('div', { class: 'stat' }, h('b', {}, (n ?? 0).toLocaleString()), h('span', {}, l));
+  const queued = Object.values(q).reduce((x, y) => x + y, 0);
+  main.replaceChildren(h('div', { class: 'stats' },
+    st(queued, 'messages in the Postfix queue' + (s.queue_error ? ' (unavailable)' : '')), st(q.deferred, 'deferred (retrying)'),
+    st(lh['mail.relayed'], 'delivered to relay, last hour'), st(lh['mail.deferred'], 'deferred, last hour'), st(lh['mail.failed'], 'failed, last hour'),
+    st(lh['mail.discarded'], 'dropped (disabled), last hour'),
+    st((lh['mail.rejected_unknown_alias'] || 0) + (lh['mail.rejected_relay_denied'] || 0) + (lh['mail.rejected_unauthorized'] || 0), 'rejected, last hour'),
+    st(s.clients, 'clients (' + s.clients_disabled + ' disabled)'), st(s.aliases, 'masked addresses')),
+    s.queue_error && h('p', { class: 'msg err' }, 'Queue: ' + s.queue_error));
+}
+
+// ---------- clients (built for millions: search + paging, never a full list) ----------
+async function clients(main) {
+  const box = h('div'), list = h('div', { class: 'card' }), body = h('tbody'), more = h('button', { class: 'sec' }, 'Load more'), info = h('p', { class: 'mut' });
+  const q = h('input', { placeholder: 'Masked address, ref, name (start of), or a full real e-mail…' });
+  const status = h('select', {}, [['', 'all'], ['active', 'active'], ['disabled', 'disabled']].map(([v, l]) => h('option', { value: v }, l)));
+  let next = 0;
+  async function load(reset) {
+    if (reset) { body.replaceChildren(); next = 0; }
+    const p = new URLSearchParams({ limit: 50 });
+    if (q.value.trim()) p.set('q', q.value.trim());
+    if (status.value) p.set('status', status.value);
+    if (next) p.set('after_id', next);
+    const d = await api('GET', '/clients?' + p);
+    for (const c of d.items) body.append(h('tr', {},
+      h('td', {}, c.ref), h('td', {}, c.name),
+      h('td', { class: 'mono' }, c.aliases.map(a => h('div', {}, a.address + (a.disabled ? ' (off)' : ''))), c.alias_count > c.aliases.length && h('div', { class: 'mut' }, '+' + (c.alias_count - c.aliases.length) + ' more')),
+      h('td', { class: 'mono' }, c.emails.map(e => h('div', {}, e))),
+      h('td', {}, h('span', { class: 'tag ' + (c.disabled ? 'bad' : 'ok') }, c.disabled ? 'disabled' : 'active')),
+      h('td', {}, h('button', { class: 'sec', on: { click: () => clientDialog(c.id, () => load(true)) } }, 'Open'))));
+    next = d.next_after_id || 0; more.disabled = !d.has_more;
+    info.textContent = (body.children.length ? body.children.length + ' shown' : 'No match') + ' · about ' + (d.approx_total_clients ?? 0).toLocaleString() + ' clients and ' + (d.approx_total_aliases ?? 0).toLocaleString() + ' masked addresses in total';
+  }
+  q.addEventListener('input', () => { clearTimeout(q._t); q._t = setTimeout(guard(box, () => load(true)), 300); });
+  status.addEventListener('change', guard(box, () => load(true)));
+  more.addEventListener('click', guard(box, () => load(false)));
+  list.append(h('table', {}, h('thead', {}, h('tr', {}, ['Ref', 'Name', 'Masked addresses', 'Destinations (masked)', 'Status', ''].map(x => h('th', {}, x)))), body), h('p'), more, info);
+  main.replaceChildren(box, h('div', { class: 'card' }, h('div', { class: 'row' }, h('label', {}, 'Search', q), h('label', {}, 'Status', status),
+    can('clients:write') && h('button', { on: { click: () => clientDialog(0, () => load(true)) } }, 'New client')),
+    h('p', { class: 'mut' }, 'Type at least 2 characters. Real destination addresses are encrypted, so search them by the complete address.')), list);
+  await load(true);
+}
+
+function clientDialog(id, done) {
+  const dlg = h('dialog'), box = h('div');
+  document.body.append(dlg);
+  dlg.addEventListener('close', () => { dlg.remove(); done && done(); });
+  async function draw() {
+    const c = id ? await api('GET', '/clients/' + id) : { ref: '', name: '', emails: [], aliases: [], disabled: false, emails_full: true };
+    const w = can('clients:write');
+    const ref = h('input', { value: c.ref, disabled: !w }), name = h('input', { value: c.name, disabled: !w });
+    const emails = h('textarea', { disabled: !w || !c.emails_full, placeholder: 'one real address per line' }, c.emails.join('\n'));
+    const al = h('input', { placeholder: 'e.g. 123 (or 123@clients.example.com); comma separated; blank = use ref' });
+    const save = guard(box, async () => {
+      const em = emails.value.split(/[\n,;]/).map(s => s.trim()).filter(Boolean);
+      if (!id) { const r = await api('POST', '/clients', { ref: ref.value, name: name.value, emails: em, aliases: al.value.split(',').map(s => s.trim()).filter(Boolean) }); id = r.id; }
+      else { const b = { ref: ref.value, name: name.value }; if (c.emails_full) b.emails = em; await api('PATCH', '/clients/' + id, b); }
+      await draw(); notice(box, 'Saved', true);
+    });
+    const newAl = h('input', { placeholder: 'new masked address' });
+    dlg.replaceChildren(h('h3', {}, id ? 'Client ' + c.ref : 'New client'), box,
+      h('div', { class: 'row' }, h('label', {}, 'Ref (your platform id)', ref), h('label', {}, 'Name', name)),
+      h('label', {}, c.emails_full ? 'Destination addresses (all receive each mail)' : 'Destinations (masked for your role)', emails),
+      !id && h('p', {}, h('label', {}, 'Masked address(es)', al)),
+      id && h('h3', {}, 'Masked addresses (' + c.alias_count + ')'),
+      id && h('table', {}, h('tbody', {}, c.aliases.map(a => h('tr', {}, h('td', { class: 'mono' }, a.address),
+        h('td', {}, h('span', { class: 'tag ' + (a.disabled ? 'bad' : 'ok') }, a.disabled ? 'disabled' : 'active')),
+        w && h('td', { class: 'acts' },
+          h('button', { class: 'sec', on: { click: guard(box, async () => { await api('PATCH', '/aliases/' + a.id, { disabled: !a.disabled }); await draw(); }) } }, a.disabled ? 'Enable' : 'Disable'),
+          h('button', { class: 'danger', on: { click: guard(box, async () => { if (confirm('Delete ' + a.address + '?')) { await api('DELETE', '/aliases/' + a.id); await draw(); } }) } }, 'Delete')))))),
+      id && c.alias_count > c.aliases.length && h('p', { class: 'mut' }, 'Showing the first ' + c.aliases.length + '. Search the address on the Clients page to open the client that owns it, or use GET /api/v1/clients/' + id + '/aliases to page through all.'),
+      id && w && h('div', { class: 'row' }, h('label', {}, 'Add masked address', newAl),
+        h('button', { class: 'sec', on: { click: guard(box, async () => { await api('POST', '/clients/' + id + '/aliases', { address: newAl.value }); await draw(); }) } }, 'Add')),
+      h('p'), h('div', { class: 'acts' },
+        w && h('button', { on: { click: save } }, id ? 'Save' : 'Create'),
+        id && w && h('button', { class: c.disabled ? '' : 'danger', on: { click: guard(box, async () => { await api('PATCH', '/clients/' + id, { disabled: !c.disabled }); await draw(); }) } }, c.disabled ? 'Enable client' : 'Disable client (ignore all mail)'),
+        id && w && h('button', { class: 'danger', on: { click: guard(box, async () => { if (confirm('Delete client and erase destination addresses?')) { await api('DELETE', '/clients/' + id); dlg.close(); } }) } }, 'Delete'),
+        h('button', { class: 'sec', on: { click: () => dlg.close() } }, 'Close')));
+  }
+  dlg.showModal(); draw().catch(e => notice(box, e.message));
+}
+
+// ---------- recent activity (AliasBox policy decisions) ----------
+const ACTIONS = ['', 'mail.rcpt_accepted', 'mail.received', 'mail.ignored_disabled', 'mail.ignored_no_target',
+  'mail.rejected_unknown_alias', 'mail.rejected_relay_denied', 'mail.rejected_unauthorized'];
+
+async function activityView(main) {
+  const box = h('div'), body = h('tbody');
+  const f = { ip: h('input'), alias: h('input'), q: h('input', { placeholder: 'sender, client ref, source, queue id' }), action: h('select', {}, ACTIONS.map(a => h('option', { value: a }, a || 'any decision'))) };
+  async function load() {
+    const p = new URLSearchParams({ limit: 300 });
+    for (const [k, el] of Object.entries(f)) if (el.value) p.set(k, el.value);
+    const d = await api('GET', '/activity?' + p);
+    body.replaceChildren(...d.items.map(i => h('tr', {}, h('td', {}, new Date(i.ts).toLocaleString()), h('td', { class: 'mono' }, i.ip), h('td', {}, i.source), h('td', {}, i.action),
+      h('td', { class: 'mono' }, i.alias), h('td', {}, i.client), h('td', { class: 'mono' }, i.sender), h('td', { class: 'mono' }, i.queue_id), h('td', {}, i.reason))));
+  }
+  const lab = (t, el) => h('label', {}, t, el);
+  main.replaceChildren(box, h('div', { class: 'card' }, h('h2', {}, 'Recent activity'),
+    h('p', { class: 'mut' }, 'The newest decisions made when mail arrives (who sent to which masked address, rejected or dropped). For the whole delivery story of an address or IP over a date range use Log search.'),
+    h('div', { class: 'row' }, lab('Source IP', f.ip), lab('Masked address', f.alias), lab('Decision', f.action), lab('Contains', f.q), h('button', { on: { click: guard(box, load) } }, 'Refresh'))),
+    h('div', { class: 'card' }, h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'IP', 'Source', 'Decision', 'Masked address', 'Client', 'Sender', 'Queue id', 'Reason'].map(x => h('th', {}, x)))), body)));
+  await load();
+}
+
+// ---------- log search (ripgrep over the Postfix + AliasBox logs) ----------
+async function logSearch(main) {
+  const box = h('div'), out = h('div');
+  const day = d => d.toISOString().slice(0, 10);
+  const q = h('input', { placeholder: 'jane.doe@gmail.com, 123@clients.example.com, 203.0.113.5, sender, queue id…' });
+  const from = h('input', { type: 'date', value: day(new Date(Date.now() - 7 * 864e5)) }), to = h('input', { type: 'date', value: day(new Date()) });
+  const quick = (label, days) => h('button', { class: 'sec', on: { click: () => { from.value = day(new Date(Date.now() - days * 864e5)); to.value = day(new Date()); } } }, label);
+  async function run() {
+    out.replaceChildren(h('p', { class: 'mut' }, 'Searching…'));
+    const d = await api('GET', '/logs/search?' + new URLSearchParams({ q: q.value.trim(), from: from.value, to: to.value }));
+    const kids = [h('p', { class: 'mut' }, d.transactions.length + ' message(s), ' + d.events.length + ' other event(s) · ' + d.files_searched + ' log file(s) · ' + (d.took_ms / 1000).toFixed(1) + ' s')];
+    if (d.truncated) kids.push(h('div', { class: 'msg err' }, 'Result is partial (too many hits or time limit). Searched back to ' + d.searched_back_to + '. Narrow the date range or be more specific.'));
+    for (const t of d.transactions) kids.push(h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('div', {}, h('b', {}, new Date(t.ts).toLocaleString()), ' · ', h('span', { class: 'mono' }, t.queue_id)),
+        h('div', { class: 'mut' }, 'client IP ', h('span', { class: 'mono' }, t.client_ip || '-'), ' · sender ', h('span', { class: 'mono' }, t.sender || t.from || '-'))),
+      h('table', {}, h('thead', {}, h('tr', {}, ['Masked address', 'Delivered to', 'Status', 'Relay answer'].map(x => h('th', {}, x)))),
+        h('tbody', {}, t.to.map(x => h('tr', {}, h('td', { class: 'mono' }, x.orig_to), h('td', { class: 'mono' }, x.addr),
+          h('td', {}, h('span', { class: 'tag ' + (x.status === 'sent' ? 'ok' : x.status === 'deferred' ? 'warn' : 'bad') }, x.status)), h('td', { class: 'mono' }, x.response))))),
+      h('details', {}, h('summary', { class: 'mut' }, t.lines.length + ' log line(s)'), h('pre', { class: 'mono' }, t.lines.map(l => l.text).join('\n')))));
+    if (d.events.length) kids.push(h('div', { class: 'card' }, h('h3', {}, 'Events without a queued message (rejections, connects)'), h('pre', { class: 'mono' }, d.events.map(l => l.text).join('\n'))));
+    out.replaceChildren(...kids);
+  }
+  const go = guard(box, run);
+  q.addEventListener('keydown', ev => { if (ev.key === 'Enter') go(); });
+  main.replaceChildren(box, h('div', { class: 'card' }, h('h2', {}, 'Log search'),
+    h('p', { class: 'mut' }, 'Finds every trace of an address, IP or sender in the Postfix and AliasBox logs for the chosen days (UTC dates), then shows the full story of each message. Searches are recorded in the audit log.'),
+    h('div', { class: 'row' }, h('label', {}, 'Search for', q), h('label', {}, 'From', from), h('label', {}, 'To', to), h('button', { on: { click: go } }, 'Search')),
+    h('div', { class: 'acts' }, quick('Today', 0), quick('7 days', 7), quick('30 days', 30), quick('60 days', 60))), out);
+}
+
+// ---------- administrative audit log ----------
+async function auditView(kind) {
+  const box = h('div'), body = h('tbody'), more = h('button', { class: 'sec' }, 'Load more');
+  const f = { actor: h('input'), action: h('input', { placeholder: 'e.g. client.disable' }), object: h('input'), q: h('input') };
+  let next = 0;
+  async function load(reset) {
+    if (reset) { body.replaceChildren(); next = 0; }
+    const p = new URLSearchParams({ limit: 100 });
+    for (const [k, el] of Object.entries(f)) if (el.value) p.set(k, el.value);
+    if (next) p.set('before_id', next);
+    const d = await api('GET', '/audit?' + p);
+    for (const i of d.items) body.append(h('tr', {}, h('td', {}, new Date(i.ts).toLocaleString()), h('td', { class: 'mono' }, i.ip), h('td', {}, i.actor),
+      h('td', {}, i.action), h('td', { class: 'mono' }, i.object), h('td', { class: 'mono' }, JSON.stringify(i.detail))));
+    next = d.next_before_id; more.disabled = d.items.length < 100;
+  }
+  more.addEventListener('click', guard(box, () => load(false)));
+  const lab = (t, el) => h('label', {}, t, el);
+  const verify = can('audit:verify') && h('button', { class: 'sec', on: { click: guard(box, async () => {
+    const r = await api('GET', '/audit/verify'); notice(box, r.message + ' (' + r.rows + ' rows)', r.ok); }) } }, 'Verify integrity');
+  const main = $app.querySelector('main');
+  main.replaceChildren(box, h('div', { class: 'card' }, h('h2', {}, 'Administrative audit log'),
+    h('div', { class: 'row' }, lab('Actor', f.actor), lab('Action', f.action), lab('Object', f.object), lab('Contains', f.q), h('button', { on: { click: guard(box, () => load(true)) } }, 'Search'), verify)),
+    h('div', { class: 'card' }, h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'IP', 'Actor', 'Action', 'Object', 'Detail'].map(x => h('th', {}, x)))), body), h('p'), more));
+  await load(true);
+}
+
+// ---------- queue (Postfix) ----------
+async function queue(main) {
+  const box = h('div'), card = h('div', { class: 'card' }), counts = h('p', { class: 'mut' });
+  const st = h('select', {}, [['', 'all queues'], ['deferred', 'deferred'], ['active', 'active'], ['incoming', 'incoming'], ['hold', 'hold']].map(([v, l]) => h('option', { value: v }, l)));
+  const q = h('input', { placeholder: 'recipient, sender or queue id' });
+  async function load() {
+    const d = await api('GET', '/queue?' + new URLSearchParams({ queue: st.value, q: q.value.trim(), limit: 100 }));
+    counts.textContent = Object.entries(d.counts || {}).map(([k, v]) => k + ': ' + v.toLocaleString()).join(' · ') || 'Queue is empty';
+    card.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Queue id', 'Queue', 'Arrived', 'Recipients', 'Waiting because', ''].map(x => h('th', {}, x)))),
+      h('tbody', {}, d.items.map(i => h('tr', {}, h('td', { class: 'mono' }, i.queue_id), h('td', {}, i.queue), h('td', {}, fmtS(i.arrival)),
+        h('td', { class: 'mono' }, i.recipients.map(r => h('div', {}, r.address))), h('td', {}, i.recipients.map(r => h('div', {}, r.reason || '-'))),
+        h('td', { class: 'acts' }, can('queue:write') && h('button', { class: 'sec', on: { click: guard(box, async () => { await api('POST', '/queue/' + i.queue_id + '/retry'); await load(); }) } }, 'Retry now'),
+          can('queue:write') && h('button', { class: 'danger', on: { click: guard(box, async () => { if (confirm('Delete queued message ' + i.queue_id + '?')) { await api('POST', '/queue/' + i.queue_id + '/cancel'); await load(); } }) } }, 'Delete')))))));
+  }
+  st.addEventListener('change', guard(box, load)); q.addEventListener('keydown', ev => { if (ev.key === 'Enter') guard(box, load)(); });
+  main.replaceChildren(box, h('div', { class: 'card' }, h('div', { class: 'row' }, h('label', {}, 'Queue', st), h('label', {}, 'Filter', q), h('button', { on: { click: guard(box, load) } }, 'Refresh')), counts), card); await load();
+}
+
+// ---------- admin lists ----------
+function secretBox(title, pairs) {
+  return h('div', { class: 'secret' }, h('b', {}, title + ' — shown only once, copy it now'), pairs.map(([k, v]) => h('div', { class: 'mono' }, k + ': ' + v)));
+}
+
+async function users(main) {
+  const box = h('div'), card = h('div', { class: 'card' });
+  const u = h('input'), pw = h('input', { type: 'password', autocomplete: 'new-password' }), role = h('select', {}, ['admin', 'auditor', 'superadmin'].map(r => h('option', {}, r)));
+  async function load() {
+    const d = await api('GET', '/users');
+    card.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['User', 'Role', 'Last login', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, d.items.map(x => h('tr', {},
+      h('td', {}, x.username), h('td', {}, h('select', { on: { change: guard(box, async ev => { await api('PATCH', '/users/' + x.id, { role: ev.target.value }); await load(); }) } },
+        ['admin', 'auditor', 'superadmin'].map(r => h('option', { selected: r === x.role }, r)))), h('td', {}, fmtS(x.last_login)),
+      h('td', {}, h('span', { class: 'tag ' + (x.disabled ? 'bad' : 'ok') }, x.disabled ? 'disabled' : 'active')),
+      h('td', { class: 'acts' }, h('button', { class: 'sec', on: { click: guard(box, async () => { await api('PATCH', '/users/' + x.id, { disabled: !x.disabled }); await load(); }) } }, x.disabled ? 'Enable' : 'Disable'),
+        h('button', { class: 'sec', on: { click: guard(box, async () => { const p = prompt('Temporary password for ' + x.username + ' (min 12 chars)'); if (p) { await api('PATCH', '/users/' + x.id, { password: p }); notice(box, 'Password reset; user must change it at next login', true); } }) } }, 'Reset password'),
+        h('button', { class: 'danger', on: { click: guard(box, async () => { if (confirm('Delete ' + x.username + '?')) { await api('DELETE', '/users/' + x.id); await load(); } }) } }, 'Delete')))))));
+  }
+  main.replaceChildren(box, h('div', { class: 'card' }, h('h3', {}, 'New user'), h('div', { class: 'row' }, h('label', {}, 'Username', u), h('label', {}, 'Temporary password', pw), h('label', {}, 'Role', role),
+    h('button', { on: { click: guard(box, async () => { await api('POST', '/users', { username: u.value, password: pw.value, role: role.value }); u.value = pw.value = ''; notice(box, 'User created', true); await load(); }) } }, 'Create'))), card);
+  await load();
+}
+
+async function sources(main) {
+  const box = h('div'), card = h('div', { class: 'card' });
+  const n = h('input'), c = h('input', { placeholder: '203.0.113.5, 10.0.0.0/24' });
+  async function load() {
+    const d = await api('GET', '/sources');
+    card.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Allowed IPs', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, d.items.map(x => h('tr', {},
+      h('td', {}, x.name), h('td', { class: 'mono' }, x.cidrs),
+      h('td', {}, h('span', { class: 'tag ' + (x.disabled ? 'bad' : 'ok') }, x.disabled ? 'disabled' : 'active')),
+      h('td', { class: 'acts' },
+        h('button', { class: 'sec', on: { click: guard(box, async () => { const v = prompt('Allowed IPs/CIDRs (comma separated)', x.cidrs); if (v !== null) { await api('PATCH', '/sources/' + x.id, { cidrs: v }); await load(); } }) } }, 'Edit IPs'),
+        h('button', { class: 'sec', on: { click: guard(box, async () => { await api('PATCH', '/sources/' + x.id, { disabled: !x.disabled }); await load(); }) } }, x.disabled ? 'Enable' : 'Disable'),
+        h('button', { class: 'danger', on: { click: guard(box, async () => { if (confirm('Delete source ' + x.name + '?')) { await api('DELETE', '/sources/' + x.id); await load(); } }) } }, 'Delete')))))));
+  }
+  main.replaceChildren(box, h('div', { class: 'card' }, h('h3', {}, 'Allowed senders (platforms that may submit mail to AliasBox, by IP address)'),
+    h('div', { class: 'row' }, h('label', {}, 'Name', n), h('label', {}, 'Allowed IPs / CIDRs', c),
+      h('button', { on: { click: guard(box, async () => { await api('POST', '/sources', { name: n.value, cidrs: c.value }); notice(box, 'Source added', true); n.value = c.value = ''; await load(); }) } }, 'Add'))), card);
+  await load();
+}
+
+async function keys(main) {
+  const box = h('div'), card = h('div', { class: 'card' });
+  const n = h('input'), role = h('select', {}, ['integration', 'admin', 'auditor', 'superadmin'].map(r => h('option', {}, r)));
+  async function load() {
+    const d = await api('GET', '/apikeys');
+    card.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Role', 'Last used', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, d.items.map(x => h('tr', {},
+      h('td', {}, x.name), h('td', {}, x.role), h('td', {}, fmtS(x.last_used)), h('td', {}, h('span', { class: 'tag ' + (x.disabled ? 'bad' : 'ok') }, x.disabled ? 'disabled' : 'active')),
+      h('td', { class: 'acts' }, h('button', { class: 'sec', on: { click: guard(box, async () => { await api('PATCH', '/apikeys/' + x.id, { disabled: !x.disabled }); await load(); }) } }, x.disabled ? 'Enable' : 'Disable'),
+        h('button', { class: 'danger', on: { click: guard(box, async () => { if (confirm('Delete key ' + x.name + '?')) { await api('DELETE', '/apikeys/' + x.id); await load(); } }) } }, 'Delete')))))));
+  }
+  main.replaceChildren(box, h('div', { class: 'card' }, h('h3', {}, 'API keys (for your platforms to call the REST API: Authorization: Bearer <key>)'),
+    h('div', { class: 'row' }, h('label', {}, 'Name', n), h('label', {}, 'Role', role),
+      h('button', { on: { click: guard(box, async () => { const r = await api('POST', '/apikeys', { name: n.value, role: role.value }); box.replaceChildren(secretBox('API key', [['key', r.key]])); n.value = ''; await load(); }) } }, 'Create'))), card);
+  await load();
+}
+
+render();

@@ -1,0 +1,233 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Queue visibility and control talk to Postfix's own tools (postqueue -j, postsuper). In production the
+// unprivileged service user reaches them through a narrow sudoers rule (ALIASBOX_POSTFIX_SUDO=true).
+
+var queueIDRe = regexp.MustCompile(`^[0-9A-Za-z]{6,20}$`)
+
+type qRecipient struct {
+	Address     string `json:"address"`
+	DelayReason string `json:"delay_reason"`
+}
+
+type qEntry struct {
+	QueueName   string       `json:"queue_name"`
+	QueueID     string       `json:"queue_id"`
+	ArrivalTime int64        `json:"arrival_time"`
+	MessageSize int64        `json:"message_size"`
+	Sender      string       `json:"sender"`
+	Recipients  []qRecipient `json:"recipients"`
+}
+
+func (a *App) pfCmd(ctx context.Context, prog string, args ...string) *exec.Cmd {
+	var argv []string
+	if a.cfg.PostfixSudo {
+		argv = append(argv, "sudo", "-n")
+	}
+	if path, err := exec.LookPath(prog); err == nil {
+		prog = path
+	} else {
+		prog = "/usr/sbin/" + prog
+	}
+	argv = append(argv, prog)
+	if a.cfg.PostfixConfigDir != "" {
+		argv = append(argv, "-c", a.cfg.PostfixConfigDir)
+	}
+	argv = append(argv, args...)
+	return exec.CommandContext(ctx, argv[0], argv[1:]...)
+}
+
+// walkQueue streams "postqueue -j" and calls fn for every queued message (stop by returning false).
+func (a *App) walkQueue(ctx context.Context, fn func(qEntry) bool) error {
+	cmd := a.pfCmd(ctx, "postqueue", "-j")
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	sc := bufio.NewScanner(out)
+	sc.Buffer(make([]byte, 64*1024), 8<<20)
+	stopped := false
+	for sc.Scan() {
+		var e qEntry
+		if json.Unmarshal(sc.Bytes(), &e) != nil {
+			continue
+		}
+		if !fn(e) {
+			stopped = true
+			break
+		}
+	}
+	if stopped {
+		cmd.Process.Kill()
+	}
+	err = cmd.Wait()
+	if stopped {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("postqueue: %v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+var (
+	qcMu    sync.Mutex
+	qcAt    time.Time
+	qcCache map[string]int
+)
+
+// queueCounts = messages per queue (active/deferred/hold/incoming); cached because it walks the whole queue.
+func (a *App) queueCounts() (map[string]int, error) {
+	qcMu.Lock()
+	defer qcMu.Unlock()
+	if qcCache != nil && time.Since(qcAt) < 20*time.Second {
+		return qcCache, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	m := map[string]int{}
+	if err := a.walkQueue(ctx, func(e qEntry) bool { m[e.QueueName]++; return true }); err != nil {
+		return nil, err
+	}
+	qcCache, qcAt = m, time.Now()
+	return m, nil
+}
+
+func (a *App) listQueue(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	which := r.URL.Query().Get("queue")
+	limit := 100
+	if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && n > 0 && n <= 500 {
+		limit = n
+	}
+	reveal := p.can("clients:reveal")
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	items := []map[string]any{}
+	scanned := 0
+	err := a.walkQueue(ctx, func(e qEntry) bool {
+		scanned++
+		if which != "" && e.QueueName != which {
+			return true
+		}
+		if q != "" {
+			hit := strings.Contains(strings.ToLower(e.QueueID+" "+e.Sender), q)
+			for _, rc := range e.Recipients {
+				hit = hit || strings.Contains(strings.ToLower(rc.Address), q)
+			}
+			if !hit {
+				return true
+			}
+		}
+		rcpts := []map[string]string{}
+		for _, rc := range e.Recipients {
+			ad := rc.Address
+			if !reveal {
+				ad = maskEmail(ad)
+			}
+			rcpts = append(rcpts, map[string]string{"address": ad, "reason": rc.DelayReason})
+		}
+		items = append(items, map[string]any{"queue_id": e.QueueID, "queue": e.QueueName, "arrival": e.ArrivalTime, "size": e.MessageSize, "sender": e.Sender, "recipients": rcpts})
+		return len(items) < limit
+	})
+	if err != nil {
+		return nil, &apiErr{503, "queue unavailable: " + err.Error()}
+	}
+	counts, _ := a.queueCounts()
+	return map[string]any{"items": items, "counts": counts, "scanned": scanned}, nil
+}
+
+func (a *App) queueCancel(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {
+	id := r.PathValue("id")
+	if !queueIDRe.MatchString(id) {
+		return nil, bad("invalid queue id")
+	}
+	if out, err := a.pfCmd(r.Context(), "postsuper", "-d", id).CombinedOutput(); err != nil {
+		return nil, &apiErr{503, "postsuper failed: " + strings.TrimSpace(string(out))}
+	}
+	qcMu.Lock()
+	qcCache = nil
+	qcMu.Unlock()
+	a.adm(p, "queue.cancel", id, nil)
+	return map[string]bool{"ok": true}, nil
+}
+
+func (a *App) queueRetry(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {
+	id := r.PathValue("id")
+	if !queueIDRe.MatchString(id) {
+		return nil, bad("invalid queue id")
+	}
+	if out, err := a.pfCmd(r.Context(), "postqueue", "-i", id).CombinedOutput(); err != nil {
+		return nil, &apiErr{503, "postqueue failed: " + strings.TrimSpace(string(out))}
+	}
+	a.adm(p, "queue.retry", id, nil)
+	return map[string]bool{"ok": true}, nil
+}
+
+// cancelQueuedFor removes queued messages whose recipients are ALL among the given real addresses
+// (used when a client is disabled/deleted). Messages shared with other recipients are left alone and counted.
+func (a *App) cancelQueuedFor(emails []string) (deleted, shared int, err error) {
+	if len(emails) == 0 {
+		return 0, 0, nil
+	}
+	set := map[string]bool{}
+	for _, e := range emails {
+		set[strings.ToLower(e)] = true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var ids []string
+	err = a.walkQueue(ctx, func(e qEntry) bool {
+		any, all := false, true
+		for _, rc := range e.Recipients {
+			if set[strings.ToLower(rc.Address)] {
+				any = true
+			} else {
+				all = false
+			}
+		}
+		switch {
+		case any && all && queueIDRe.MatchString(e.QueueID):
+			ids = append(ids, e.QueueID)
+		case any:
+			shared++
+		}
+		return true
+	})
+	if err != nil {
+		return 0, shared, err
+	}
+	if len(ids) == 0 {
+		return 0, shared, nil
+	}
+	cmd := a.pfCmd(ctx, "postsuper", "-d", "-")
+	cmd.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
+	if out, e := cmd.CombinedOutput(); e != nil {
+		return 0, shared, errors.New("postsuper: " + strings.TrimSpace(string(out)))
+	}
+	qcMu.Lock()
+	qcCache = nil
+	qcMu.Unlock()
+	return len(ids), shared, nil
+}

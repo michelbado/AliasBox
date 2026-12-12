@@ -1,0 +1,6 @@
+[Unit]
+Description=Rotate the Postfix mail log (AliasBox compresses and expires rotated files itself)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/postfix logrotate
