@@ -283,7 +283,9 @@ AliasBox itself is not the bottleneck: it uses about 14% of the host (about half
 
 **The relay is usually the limit.** Postfix delivers to the relay over at most `ALIASBOX_RELAY_CONCURRENCY` connections (default 20). Mails per second = connections / seconds the relay takes per mail. With a relay that needs 0.4 s per mail, 20 connections give at most 50 mails/s (180,000/hour), below the 300,000/hour target: the queue grows during a burst (in the test, 1,000 queued after 10 s at 150 mails/s, and 22 s to drain). With 60 connections the same burst drained in 2 s. Rule of thumb: `connections >= target mails per second x relay seconds per mail`, and check what your relay allows (`ALIASBOX_RELAY_RATE_DELAY` limits the rate if it throttles you). The queue absorbs bursts: nothing is lost while it drains.
 
-Not covered by these numbers: a real relay, TLS on inbound or to the relay (costs CPU), large attachments, many recipients per mail, millions of clients (1 million was measured separately for lookups: 0.25 ms), and runs of many hours.
+**Measured against a real relay** (an SMTP2GO sandbox account over verified TLS, 200 mails at 5 per second): all 200 delivered, 0 failures, each mail took about 310 ms (p50) and 420 ms (p95) from the moment Postfix started the connection to the relay's answer. That figure includes connection setup when the connection was idle; under sustained load Postfix reuses connections and each mail is faster, so it is an upper bound per connection. At 310 ms per mail 20 connections would give about 64 mails/s, at best just under the 84 mails/s target, so check the real drain rate with a burst before relying on the default. Free relay plans have a small monthly quota (often about 1,000 mails): `load.py real [mails]` sends at most the number you give it.
+
+Not covered by these numbers: a sustained run through a real relay, TLS on inbound or to the relay (costs CPU), large attachments, many recipients per mail, millions of clients (1 million was measured separately for lookups: 0.25 ms), and runs of many hours.
 
 ## 11. Operations
 

@@ -35,23 +35,29 @@ func main() {
 	domain := flag.String("domain", "notify.maskdomain.local", "masking domain")
 	from := flag.String("from", "alerts@platform.example", "envelope and header sender")
 	size := flag.Int("size", 1500, "approximate body size in bytes")
+	count := flag.Int64("count", 0, "stop after this many mails (0 = run for -duration); use it for a real relay with a monthly quota")
 	flag.Parse()
 
 	body := strings.Repeat("Daily statement line: balance, equity, margin. ", *size/46+1)[:*size]
-	var sent, failed, late atomic.Int64
+	var sent, failed, late, issued atomic.Int64
 	var mu sync.Mutex
 	var lat []float64
 	errs := map[string]int{}
 	secs := make([]int, int(dur.Seconds())+3)
 	start := time.Now()
 	stop := start.Add(*dur)
+	if *count > 0 && *dur == 15*time.Second { // -count alone: no time limit other than a generous safety net
+		stop = start.Add(30 * time.Minute)
+	}
 
 	tokens := make(chan time.Time, 100000)
 	if *rate > 0 {
 		go func() {
 			iv := time.Duration(float64(time.Second) / *rate)
 			next := start
-			for next.Before(stop) {
+			var made int64
+			for next.Before(stop) && (*count == 0 || made < *count) { // the pacer, not the workers, counts mails in open-loop mode
+				made++
 				if d := time.Until(next); d > 0 {
 					time.Sleep(d)
 				}
@@ -91,6 +97,9 @@ func main() {
 			defer closeConn()
 			for {
 				var scheduled time.Time
+				if *count > 0 && *rate == 0 && issued.Add(1) > *count { // closed loop: exactly -count mails, however many workers
+					return
+				}
 				if *rate > 0 {
 					t, ok := <-tokens
 					if !ok {
@@ -101,7 +110,7 @@ func main() {
 						late.Add(1)
 					}
 				} else {
-					if time.Now().After(stop) {
+					if *count == 0 && time.Now().After(stop) {
 						return
 					}
 					scheduled = time.Now()
@@ -165,8 +174,8 @@ func main() {
 		}
 		return lat[int(float64(len(lat)-1)*p)]
 	}
-	res := map[string]any{"workers": *workers, "target_rate": *rate, "mails_per_connection": *reuse, "duration_s": el, "sent": sent.Load(), "failed": failed.Load(), "errors": errs,
+	res := map[string]any{"workers": *workers, "target_rate": *rate, "mails_per_connection": *reuse, "duration_s": el, "count_limit": *count, "sent": sent.Load(), "failed": failed.Load(), "errors": errs,
 		"mails_per_second": float64(sent.Load()) / el, "late_starts": late.Load(),
-		"latency_ms": map[string]float64{"p50": pct(.5), "p95": pct(.95), "p99": pct(.99), "p999": pct(.999), "max": pct(1)}, "per_second": secs[:int(*dur/time.Second)]}
+		"latency_ms": map[string]float64{"p50": pct(.5), "p95": pct(.95), "p99": pct(.99), "p999": pct(.999), "max": pct(1)}, "per_second": secs[:min(len(secs), int(time.Since(start).Seconds())+1)]}
 	json.NewEncoder(os.Stdout).Encode(res)
 }

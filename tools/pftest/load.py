@@ -3,6 +3,9 @@
 Finds the highest rate that runs with NO failed mail, NO deferral, NO lost mail and NO latency hiccup on THIS host.
 Run as root:  python3 tools/pftest/load.py [quick]        (quick = shorter stages)
               python3 tools/pftest/load.py soak 450 300   (one long run at a fixed rate: memory, queue and log behaviour over time)
+              python3 tools/pftest/load.py real [mails]    (through the REAL relay of secrets/relay.env: its latency, drain rate per connection count, sustained 84 mails/s;
+                                                            it sends AT MOST [mails] mails in total, default 300, because free relay plans have a small monthly quota.
+                                                            More than 1000 needs ALIASBOX_LOAD_CONFIRM_QUOTA=yes)
 Stages: closed loop (as fast as possible) with persistent connections and with one connection per mail, then open loop
 at fixed rates (a share of the measured maximum, and the 300,000/hour target), then a burst with a slow relay."""
 import json, os, re, shutil, signal, subprocess, sys, threading, time, urllib.request, urllib.error, http.cookiejar
@@ -12,6 +15,7 @@ P = "/var/tmp/aliasbox-load"
 SMTP, RELAY, HTTP, MAPP, POLP = 2541, 2642, 8083, 9031, 9032
 PW = "a-Very-Long-Passw0rd!"
 QUICK = len(sys.argv) > 1 and sys.argv[1] == "quick"
+REAL = len(sys.argv) > 1 and sys.argv[1] == "real"   # real: send through the REAL relay of secrets/relay.env (use a sandbox/test account) instead of the local sink
 SOAK = (int(sys.argv[2]), int(sys.argv[3])) if len(sys.argv) > 3 and sys.argv[1] == "soak" else None   # soak <mails per second> <seconds>
 D = 6 if QUICK else 15          # seconds per closed-loop stage
 DO = 10 if QUICK else 25        # seconds per open-loop stage
@@ -24,6 +28,13 @@ env = dict(os.environ, ALIASBOX_DOMAINS="notify.maskdomain.local", ALIASBOX_HOST
            ALIASBOX_LOG_DIR=f"{P}/ab/log", ALIASBOX_COOKIE_SECURE="false", ALIASBOX_SMTP_CHECK=f"127.0.0.1:{SMTP}", ALIASBOX_POSTFIX_CONFIG_DIR=f"{P}/etc",
            ALIASBOX_HTTP_ADDR=f"127.0.0.1:{HTTP}", ALIASBOX_MAP_ADDR=f"127.0.0.1:{MAPP}", ALIASBOX_POLICY_ADDR=f"127.0.0.1:{POLP}")
 
+FROM = "alerts@platform.example"
+if REAL:
+    creds = dict(l.strip().split("=", 1) for l in open(os.path.join(ROOT, "secrets", "relay.env")) if "=" in l and not l.startswith("#"))
+    FROM = creds["RELAY_USER"]    # most relays only accept verified senders: use the login address as the From
+    env.update(ALIASBOX_RELAY_HOST=f'{creds["RELAY_HOST"]}:{creds["RELAY_PORT"]}', ALIASBOX_RELAY_USER=creds["RELAY_USER"], ALIASBOX_RELAY_PASS=creds["RELAY_PASS"],
+               ALIASBOX_RELAY_TLS="verify", ALIASBOX_ENVELOPE_FROM=creds["RELAY_USER"])
+
 jar = http.cookiejar.CookieJar()
 op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 def api(method, path, body=None, key=None):
@@ -35,13 +46,35 @@ def api(method, path, body=None, key=None):
     except urllib.error.HTTPError as e: return e.code, e.read().decode()
 
 def start_relay(delay=""):
+    if REAL: return
     for p in [p for p in procs if getattr(p, "tag", "") == "relay"]:
         p.terminate(); p.wait(); procs.remove(p)
     e = dict(os.environ, FAKERELAY_QUIET="1", FAKERELAY_DELAY=delay)
     p = subprocess.Popen([f"{P}/fakerelay", f":{RELAY}"], env=e, stdout=open(f"{P}/relay.log", "w"), stderr=subprocess.STDOUT); p.tag = "relay"
     procs.append(p); time.sleep(0.5)
 
+class LogCounter:
+    """Reads mail.log incrementally: delivered mails and how long the relay took for each (real mode has no sink to count)."""
+    def __init__(self): self.off, self.sent, self.lat, self.reasons = 0, 0, [], {}
+    def update(self):
+        try:
+            with open(f"{P}/log/mail.log", "rb") as f:
+                f.seek(self.off); chunk = f.read()
+        except FileNotFoundError: return
+        self.off += len(chunk)
+        for l in chunk.decode(errors="replace").splitlines():
+            if "status=sent" in l and "postfix/smtp[" in l:
+                self.sent += 1
+                m = re.search(r"delay=([\d.]+), delays=([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)", l)
+                if m: self.lat.append((float(m.group(1)), float(m.group(4)) + float(m.group(5))))   # total, connect + transmit
+            elif re.search(r"status=(deferred|bounced)", l):
+                r = re.sub(r"[0-9A-F]{8,}: |to=<[^>]*>, |orig_to=<[^>]*>, |relay=\S+, |delay=\S+, delays=\S+, |dsn=\S+, ", "", l.split("postfix/smtp[", 1)[-1].split("]: ", 1)[-1])[:140]
+                self.reasons[r] = self.reasons.get(r, 0) + 1
+LOGC = LogCounter()
+
 def relay_count():
+    if REAL:
+        LOGC.update(); return LOGC.sent
     try:
         for l in reversed(open(f"{P}/relay.log").read().splitlines()[-5:]):
             if l.startswith("COUNT"): return int(l.split()[1])
@@ -95,17 +128,18 @@ def mean_ms(m1, m0, name):
     return 1000 * ds / dc if dc else 0
 
 def loadgen(*args):
-    r = sh(f"{P}/loadgen", "-addr", f"127.0.0.1:{SMTP}", *map(str, args)); return json.loads(r.stdout)
+    r = sh(f"{P}/loadgen", "-addr", f"127.0.0.1:{SMTP}", "-from", FROM, *map(str, args)); return json.loads(r.stdout)
 
 def stage(name, *args, expect_lag=False):
     c0, q0 = relay_count(), None
     off = len(open(f"{P}/log/mail.log").read().encode()) if os.path.exists(f"{P}/log/mail.log") else 0
     m0 = metrics(); s0 = len(samples); t0 = time.time()
+    if REAL: LOGC.update(); l0 = len(LOGC.lat); LOGC.reasons.clear()
     res = loadgen(*args)
     t_end = time.time()
     # drain: everything accepted must reach the relay
     last, since = relay_count(), time.time()
-    while time.time() - t_end < 90:
+    while time.time() - t_end < (900 if REAL else 90):
         time.sleep(0.5); cur = relay_count()
         if cur != last: last, since = cur, time.time()
         if queue_depth() == 0 and time.time() - since > 1.5: break
@@ -116,7 +150,11 @@ def stage(name, *args, expect_lag=False):
     med = sorted(ser)[len(ser) // 2] if ser else 0
     hic = sum(1 for x in ser if med and x < 0.5 * med)
     lost = res["sent"] - delivered
-    row = {"stage": name, "load": " ".join(map(str, args)), "rate": res["mails_per_second"], "sent": res["sent"], "failed": res["failed"], "errors": res["errors"],
+    rl = {}
+    if REAL:
+        LOGC.update(); tot = sorted(x[0] for x in LOGC.lat[l0:]); tx = sorted(x[1] for x in LOGC.lat[l0:])
+        if tot: rl = {"relay_total_p50": tot[len(tot) // 2] * 1000, "relay_total_p95": tot[int(len(tot) * .95)] * 1000, "relay_tx_p50": tx[len(tx) // 2] * 1000, "relay_tx_p95": tx[int(len(tx) * .95)] * 1000}
+    row = {**rl, "relay_problems": dict(LOGC.reasons) if REAL else {}, "stage": name, "load": " ".join(map(str, args)), "rate": res["mails_per_second"], "sent": res["sent"], "failed": res["failed"], "errors": res["errors"],
            "p50": res["latency_ms"]["p50"], "p99": res["latency_ms"]["p99"], "p999": res["latency_ms"]["p999"], "max": res["latency_ms"]["max"], "late": res["late_starts"],
            "deferred": lc.get("deferred", 0), "bounced": lc.get("bounced", 0), "rejected": lc.get("rejected", 0), "warnings": lc.get("warnings", 0), "fatal": lc.get("fatal", 0), "lost": lost,
            "qpeak": max(s["q"] for s in sm), "cpu": sum(s["cpu"] for s in sm) / len(sm), "cpumax": max(s["cpu"] for s in sm), "ab_cpu": sum(s["ab_cpu"] for s in sm) / len(sm),
@@ -129,6 +167,8 @@ def stage(name, *args, expect_lag=False):
     rows.append(row)
     print(f"{'CLEAN' if row['clean'] else 'ISSUES':6} {name:34} {row['rate']:7.0f}/s ({row['rate']*3600:>10,.0f}/h)  failed {row['failed']:<4} lost {row['lost']:<3} defer {row['deferred']:<3} "
           f"p50 {row['p50']:5.1f} p99 {row['p99']:6.1f} max {row['max']:7.1f} ms  qpeak {row['qpeak']:<5} cpu {row['cpu']:3.0f}% (aliasbox {row['ab_cpu']:3.0f}%) hiccups {row['hiccups']} drain {row['drain']:.1f}s", flush=True)
+    if rl: print(f"       relay: {len(tot)} delivered; per mail (connect + send) p50 {rl['relay_tx_p50']:.0f} ms, p95 {rl['relay_tx_p95']:.0f} ms; whole queue-to-relay time p50 {rl['relay_total_p50']:.0f} ms, p95 {rl['relay_total_p95']:.0f} ms; delivered {delivered}/{res['sent']} in {drain:.0f}s after the last mail", flush=True)
+    if row["relay_problems"]: print("       relay problems:", row["relay_problems"], flush=True)
     if row["errors"]: print("       errors:", row["errors"], flush=True)
     return row
 
@@ -159,7 +199,32 @@ try:
     code, txt = api("POST", "/api/v1/clients/bulk", {"items": items}); assert code == 200, txt
     MON["key"] = json.loads(api("POST", "/api/v1/apikeys", {"name": "load-monitor", "role": "monitor"})[1])["key"]
     threading.Thread(target=sampler, args=(ab.pid,), daemon=True).start()
-    print(f"host: {os.cpu_count()} cores, {int(open('/proc/meminfo').readline().split()[1])/1024:.0f} MB RAM | 1000 clients/masks | stages {D}s closed-loop, {DO}s open-loop | relay = local sink (instant)\n")
+    print(f"host: {os.cpu_count()} cores, {int(open('/proc/meminfo').readline().split()[1])/1024:.0f} MB RAM | 1000 clients/masks | stages {D}s closed-loop, {DO}s open-loop | relay = {'the REAL relay' if REAL else 'local sink (instant)'}\n")
+    if REAL:
+        budget = int(sys.argv[2]) if len(sys.argv) > 2 else 300
+        if budget > 1000 and os.environ.get("ALIASBOX_LOAD_CONFIRM_QUOTA") != "yes":
+            sys.exit(f"{budget} mails is a lot for a relay account (free plans are often ~1000 mails a MONTH). Check your plan's quota, then set ALIASBOX_LOAD_CONFIRM_QUOTA=yes to go ahead.")
+        probe = min(60, max(20, budget // 5)); burst = min(1500, (budget - probe) // 3); rest = budget - probe - 2 * burst
+        print(f"REAL relay mode: {creds['RELAY_HOST']}:{creds['RELAY_PORT']} (certificate verified), sender {FROM}")
+        print(f"mail budget {budget} (this is what counts against the relay's quota): {probe} latency probe + 2 x {burst} bursts" + (f" + {rest} sustained" if rest >= 420 else "") + "\n")
+        print(f"== R1. latency probe: {probe} mails at 5/s, relay connections = default 20")
+        stage("latency probe 5/s", "-workers", 5, "-rate", 5, "-count", probe)
+        for conc in (20, 60):
+            reconf(ALIASBOX_RELAY_CONCURRENCY=str(conc))
+            print(f"\n== R2. burst of {burst} mails into the queue, then watch the relay drain it: relay connections = {conc}")
+            stage(f"burst {burst} mails, {conc} relay conns", "-workers", 20, "-count", burst)
+        if rest >= 420:
+            reconf(ALIASBOX_RELAY_CONCURRENCY="60")
+            print(f"\n== R3. sustained 84 mails/s (300,000/hour): {rest} mails (about {rest // 84} s), relay connections = 60")
+            stage(f"sustain 84/s, {rest} mails, 60 conns", "-workers", 20, "-rate", 84, "-count", rest)
+        else:
+            print("\n(budget too small for a sustained 84 mails/s run: skipped)")
+        print("\n==== SUMMARY (real relay) ====")
+        for r in rows:
+            print(f"{r['stage']:40} sent {r['sent']:6}  accepted {r['rate']:5.0f}/s  failed {r['failed']}  lost {r['lost']}  deferred {r['deferred']}  bounced {r['bounced']}  queue peak {r['qpeak']:5}  drained {r['drain']:5.1f}s after the last mail")
+        print(f"total mails sent to the relay in this run: {sum(r['sent'] for r in rows)}")
+        json.dump(rows, open("/var/tmp/aliasbox-load-real.json", "w"), indent=1)
+        sys.exit(0)
     stage("warm-up (not counted)", "-workers", 4, "-duration", "4s"); rows.clear()
     if SOAK:
         rate, secs = SOAK
