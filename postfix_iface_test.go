@@ -673,3 +673,48 @@ func TestPostfixConfigReservedSendersRefusedFromNetwork(t *testing.T) {
 		t.Errorf("an ordinary sender is refused: %q", got)
 	}
 }
+
+// C-068: burst and refusal behaviour. A temporary relay refusal is retried after a minute (not Postfix's five),
+// all relay connections open at once, and the queue refuses new mail before the disk is full.
+func TestPostfixConfigRetryAndBurstSettings(t *testing.T) {
+	postconf, err := exec.LookPath("postconf")
+	if err != nil {
+		t.Skip("postconf not installed")
+	}
+	run := func(extra ...string) (string, map[string]string, error) {
+		dir := t.TempDir()
+		os.WriteFile(filepath.Join(dir, "main.cf"), []byte("queue_directory = "+dir+"\n"), 0o644)
+		os.WriteFile(filepath.Join(dir, "master.cf"), []byte("smtp unix - - n - - smtp\n"), 0o644) // the smtp_* parameters only exist once the smtp service does
+		cmd := exec.Command("bash", "deploy/postfix-config.sh", dir)
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "ALIASBOX_DOMAINS=mask.example.test", "ALIASBOX_HOSTNAME=mx.example.test", "ALIASBOX_ENVELOPE_FROM=bounce@example.test", "ALIASBOX_RELAY_HOST=127.0.0.1:2626", "ALIASBOX_RELAY_TLS=none"}, extra...)
+		out, err := cmd.CombinedOutput()
+		got := map[string]string{}
+		for _, k := range []string{"minimal_backoff_time", "maximal_backoff_time", "queue_run_delay", "smtp_destination_concurrency_limit", "smtp_initial_destination_concurrency", "queue_minfree", "message_size_limit", "default_process_limit", "smtpd_client_connection_count_limit"} {
+			o, _ := exec.Command(postconf, "-c", dir, "-xh", k).Output()
+			got[k] = strings.TrimSpace(string(o))
+		}
+		return string(out), got, err
+	}
+	_, g, err := run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]string{"minimal_backoff_time": "60s", "maximal_backoff_time": "600s", "queue_run_delay": "60s",
+		"smtp_destination_concurrency_limit": "20", "smtp_initial_destination_concurrency": "20", "queue_minfree": "536870912", "default_process_limit": "200", "smtpd_client_connection_count_limit": "100"} {
+		if g[k] != want {
+			t.Errorf("%s = %q, want %q", k, g[k], want)
+		}
+	}
+	_, g, err = run("ALIASBOX_RELAY_CONCURRENCY=40", "ALIASBOX_RETRY_MIN=30s", "ALIASBOX_RETRY_MAX=5m", "ALIASBOX_MAX_MSG_BYTES=262144000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g["smtp_initial_destination_concurrency"] != "40" || g["minimal_backoff_time"] != "30s" || g["maximal_backoff_time"] != "5m" || g["queue_minfree"] != "1048576000" {
+		t.Errorf("overrides not applied: %v", g)
+	}
+	for _, bad := range []string{"ALIASBOX_RELAY_CONCURRENCY=0", "ALIASBOX_RELAY_CONCURRENCY=many", "ALIASBOX_RETRY_MIN=soon", "ALIASBOX_RETRY_MAX=0s", "ALIASBOX_QUEUE_MINFREE=1GB"} {
+		if _, _, err := run(bad); err == nil {
+			t.Errorf("%s must be refused", bad)
+		}
+	}
+}

@@ -383,44 +383,47 @@ try:
         sweep = []
         NB, SUS, QUOTA, NQ = (600, 20, 200, 500) if SHORT else (3000, 120, 1000, 2500)
         print(f"== S1. connection sweep: a burst of {NB} mails is queued, the relay drains it (Postfix starts at the full connection count)")
-        for conc in (10, 20, 40, 60, 100):
+        STAGES = os.environ.get("ALIASBOX_SIM_STAGES", "s1,s2,s3a,s3b").split(",")   # e.g. ALIASBOX_SIM_STAGES=s3b runs only the temporary-refusal stage
+        for conc in ((10, 20, 40, 60, 100) if "s1" in STAGES else ()):
             reconf(ALIASBOX_RELAY_CONCURRENCY=str(conc))
             r = stage(f"burst {NB}, {conc} relay conns", "-workers", 20, "-count", NB); sweep.append((conc, r))
         print(f"\n== S2. sustained 84 mails/s (300,000/hour) for {SUS} s")
-        for conc in (20, 40):
+        for conc in ((20, 40) if "s2" in STAGES else ()):
             reconf(ALIASBOX_RELAY_CONCURRENCY=str(conc))
             stage(f"sustain 84/s, {SUS}s, {conc} conns", "-workers", 20, "-rate", 84, "-duration", f"{SUS}s")
         reconf(ALIASBOX_RELAY_CONCURRENCY="40")
-        print(f"\n== S3a. the relay refuses for QUOTA with a PERMANENT error (552) after {QUOTA} mails; {NQ} mails are sent")
-        start_relay(FAKERELAY_QUOTA=QUOTA, FAKERELAY_QUOTA_CODE=552)
-        off = len(open(f"{P}/log/mail.log", errors="replace").read().encode()); c0 = relay_count()
-        r = stage(f"quota 552 after {QUOTA}, {NQ} mails", "-workers", 20, "-count", NQ)
-        txt = open(f"{P}/log/mail.log", errors="replace").read().encode()[off:].decode(errors="replace")
-        print(f"       Postfix: bounced {len(re.findall('status=bounced', txt))}, non-delivery notifications created {len(re.findall('sender non-delivery notification', txt))}, "
-              f"double-bounces {len(re.findall('double-bounce|status=bounced.*to=<postmaster', txt))}, queue left {queue_depth()}; accepted by the relay {relay_count() - c0}")
-        reasons = {}
-        for l in re.findall(r"status=bounced \((.*)\)", txt): reasons[l[:90]] = reasons.get(l[:90], 0) + 1
-        print("       bounce reasons:", dict(list(reasons.items())[:3]))
-        print(f"\n== S3b. the relay refuses for QUOTA with a TEMPORARY error (452) after {QUOTA} mails; {NQ} mails are sent; the quota is renewed 60 s later")
-        start_relay(FAKERELAY_QUOTA=QUOTA, FAKERELAY_QUOTA_CODE=452)
-        off = len(open(f"{P}/log/mail.log", errors="replace").read().encode()); c0 = relay_count(); CUR["stage"] = "quota 452 (temporary)"
-        loadgen("-workers", 20, "-count", NQ); t_sent = time.time()
-        time.sleep(20 if SHORT else 60)
-        relay_pid = [p.pid for p in procs if getattr(p, "tag", "") == "relay"][0]
-        txt = open(f"{P}/log/mail.log", errors="replace").read().encode()[off:].decode(errors="replace")
-        print(f"       60 s after sending: accepted by the relay {relay_count() - c0}, deferred events {len(re.findall('status=deferred', txt))}, bounced {len(re.findall('status=bounced', txt))}, queue {queue_depth()}")
-        os.kill(relay_pid, signal.SIGUSR1); t_reset = time.time(); print("       quota renewed at the relay; waiting for Postfix to retry on its own (no manual flush) ...", flush=True)
-        t_drain = None
-        wait_s = 90 if SHORT else 420
-        while time.time() - t_reset < wait_s:
-            time.sleep(5)
-            if queue_depth() == 0 and relay_count() - c0 >= NQ: t_drain = time.time() - t_reset; break
-        print(f"       without any help the queue {'drained ' + format(t_drain, '.0f') + ' s after the quota was renewed' if t_drain else 'was NOT empty ' + str(wait_s) + ' s after the quota was renewed: ' + str(queue_depth()) + ' mails still queued'}; accepted by the relay {relay_count() - c0}/{NQ}")
-        if not t_drain:
-            tf = time.time(); sh("postqueue", "-c", f"{P}/etc", "-f")
-            while time.time() - tf < 120 and not (queue_depth() == 0 and relay_count() - c0 >= NQ): time.sleep(2)
-            print(f"       after a manual flush (postqueue -f) the queue drained in {time.time() - tf:.0f} s")
-        print("       Postfix retry settings:", " ".join(sh("postconf", "-c", f"{P}/etc", "-h", "minimal_backoff_time", "maximal_backoff_time", "queue_run_delay", "maximal_queue_lifetime").stdout.split()), "(seconds / lifetime as printed)")
+        if "s3a" in STAGES:
+            print(f"\n== S3a. the relay refuses for QUOTA with a PERMANENT error (552) after {QUOTA} mails; {NQ} mails are sent")
+            start_relay(FAKERELAY_QUOTA=QUOTA, FAKERELAY_QUOTA_CODE=552)
+            off = len(open(f"{P}/log/mail.log", errors="replace").read().encode()); c0 = relay_count()
+            r = stage(f"quota 552 after {QUOTA}, {NQ} mails", "-workers", 20, "-count", NQ)
+            txt = open(f"{P}/log/mail.log", errors="replace").read().encode()[off:].decode(errors="replace")
+            print(f"       Postfix: bounced {len(re.findall('status=bounced', txt))}, non-delivery notifications created {len(re.findall('sender non-delivery notification', txt))}, "
+                  f"double-bounces {len(re.findall('double-bounce|status=bounced.*to=<postmaster', txt))}, queue left {queue_depth()}; accepted by the relay {relay_count() - c0}")
+            reasons = {}
+            for l in re.findall(r"status=bounced \((.*)\)", txt): reasons[l[:90]] = reasons.get(l[:90], 0) + 1
+            print("       bounce reasons:", dict(list(reasons.items())[:3]))
+        if "s3b" in STAGES:
+            print(f"\n== S3b. the relay refuses for QUOTA with a TEMPORARY error (452) after {QUOTA} mails; {NQ} mails are sent; the quota is renewed 60 s later")
+            start_relay(FAKERELAY_QUOTA=QUOTA, FAKERELAY_QUOTA_CODE=452)
+            off = len(open(f"{P}/log/mail.log", errors="replace").read().encode()); c0 = relay_count(); CUR["stage"] = "quota 452 (temporary)"
+            loadgen("-workers", 20, "-count", NQ); t_sent = time.time()
+            time.sleep(20 if SHORT else 60)
+            relay_pid = [p.pid for p in procs if getattr(p, "tag", "") == "relay"][0]
+            txt = open(f"{P}/log/mail.log", errors="replace").read().encode()[off:].decode(errors="replace")
+            print(f"       60 s after sending: accepted by the relay {relay_count() - c0}, deferred events {len(re.findall('status=deferred', txt))}, bounced {len(re.findall('status=bounced', txt))}, queue {queue_depth()}")
+            os.kill(relay_pid, signal.SIGUSR1); t_reset = time.time(); print("       quota renewed at the relay; waiting for Postfix to retry on its own (no manual flush) ...", flush=True)
+            t_drain = None
+            wait_s = 90 if SHORT else 420
+            while time.time() - t_reset < wait_s:
+                time.sleep(5)
+                if queue_depth() == 0 and relay_count() - c0 >= NQ: t_drain = time.time() - t_reset; break
+            print(f"       without any help the queue {'drained ' + format(t_drain, '.0f') + ' s after the quota was renewed' if t_drain else 'was NOT empty ' + str(wait_s) + ' s after the quota was renewed: ' + str(queue_depth()) + ' mails still queued'}; accepted by the relay {relay_count() - c0}/{NQ}")
+            if not t_drain:
+                tf = time.time(); sh("postqueue", "-c", f"{P}/etc", "-f")
+                while time.time() - tf < 120 and not (queue_depth() == 0 and relay_count() - c0 >= NQ): time.sleep(2)
+                print(f"       after a manual flush (postqueue -f) the queue drained in {time.time() - tf:.0f} s")
+            print("       Postfix retry settings:", " ".join(sh("postconf", "-c", f"{P}/etc", "-h", "minimal_backoff_time", "maximal_backoff_time", "queue_run_delay", "maximal_queue_lifetime").stdout.split()), "(seconds / lifetime as printed)")
 
         print("\n==== SUMMARY (simulated relay) ====")
         lat_mean = 0.270 * math.exp((math.log(0.390 / 0.270) / 1.6449) ** 2 / 2)

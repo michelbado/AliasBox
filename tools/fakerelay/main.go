@@ -9,7 +9,7 @@
 //	FAKERELAY_MAX_CONNS=50       connection number N+1 gets "421 too many connections"
 //	FAKERELAY_RATE=100           more than this many mails per second get "450 4.7.1 rate limit" (temporary)
 //	FAKERELAY_QUOTA=1000         after this many accepted mails every recipient gets FAKERELAY_QUOTA_CODE (552 permanent, 452 temporary)
-//	SIGUSR1                      resets the quota counter (the monthly allowance is renewed)
+//	SIGUSR1                      renews the allowance: quota refusals stop (the accepted-mail counter keeps counting)
 package main
 
 import (
@@ -49,6 +49,7 @@ type be struct {
 	maxConns                  int64
 	rate                      int
 	quota                     int64
+	renewed                   atomic.Bool // set by SIGUSR1: the allowance is renewed and no longer limits
 	quotaCode                 int
 	mu                        sync.Mutex
 	win                       int64 // current second
@@ -132,7 +133,7 @@ func (s *sess) Rcpt(t string, _ *smtp.RcptOptions) error {
 	if t == "reject@example.com" {
 		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 1, 1}, Message: "no such user"}
 	}
-	if q := s.be.quota; q > 0 && s.be.n.Load() >= q {
+	if q := s.be.quota; q > 0 && !s.be.renewed.Load() && s.be.n.Load() >= q {
 		s.be.rejected.Add(1)
 		class := 5
 		if s.be.quotaCode/100 == 4 {
@@ -237,8 +238,8 @@ func main() {
 	signal.Notify(usr, syscall.SIGUSR1)
 	go func() {
 		for range usr {
-			b.n.Store(0)
-			log.Println("quota counter reset")
+			b.renewed.Store(true)
+			log.Println("quota renewed: no further quota refusals")
 		}
 	}()
 	s := smtp.NewServer(b)

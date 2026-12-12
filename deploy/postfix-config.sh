@@ -80,6 +80,22 @@ if [ "$IN_MODE" != none ]; then
   [ -r "$IN_KEY" ] || fail "cannot read ALIASBOX_SMTP_TLS_KEY ($IN_KEY)"
 fi
 
+# Bursts (events and news send many notifications at once) and relay refusals:
+#  - all relay connections open at once instead of ramping up, so a burst drains at full speed;
+#  - a temporary refusal (4xx: renewing quota, rate limit) is retried after RETRY_MIN (default 60 s, Postfix's
+#    own default is 5 minutes) and backs off to at most RETRY_MAX (default 10 minutes, Postfix: over an hour);
+#  - the queue stops accepting mail while less than QUEUE_MINFREE bytes of disk remain: senders get a temporary
+#    refusal and retry, instead of the disk filling up and the whole host failing.
+CONC=${ALIASBOX_RELAY_CONCURRENCY:-20}
+RETRY_MIN=${ALIASBOX_RETRY_MIN:-60s}
+RETRY_MAX=${ALIASBOX_RETRY_MAX:-600s}
+MSGMAX=${ALIASBOX_MAX_MSG_BYTES:-26214400}
+QUEUE_MINFREE=${ALIASBOX_QUEUE_MINFREE:-$(( MSGMAX * 4 > 536870912 ? MSGMAX * 4 : 536870912 ))}
+case "$CONC" in ''|*[!0-9]*|0) fail "ALIASBOX_RELAY_CONCURRENCY must be a positive number";; esac
+for v in "$RETRY_MIN" "$RETRY_MAX"; do
+  case "$v" in [1-9]*[smh]) ;; *) fail "ALIASBOX_RETRY_MIN/MAX must look like 60s, 10m or 1h (got $v)";; esac
+done
+case "$QUEUE_MINFREE" in ''|*[!0-9]*) fail "ALIASBOX_QUEUE_MINFREE must be a number of bytes";; esac
 apply "compatibility_level=3.6" \
       "myhostname=$ALIASBOX_HOSTNAME" \
       "alias_maps=" "alias_database=" "local_recipient_maps=" \
@@ -90,8 +106,11 @@ apply "compatibility_level=3.6" \
       "disable_vrfy_command=yes" \
       "smtpd_delay_reject=no" \
       "message_size_limit=${ALIASBOX_MAX_MSG_BYTES:-26214400}" \
+      "smtpd_client_connection_count_limit=${ALIASBOX_SMTP_CLIENT_CONNS:-100}" \
+      "default_process_limit=${ALIASBOX_SMTP_PROCESS_LIMIT:-200}" \
       "maximal_queue_lifetime=${ALIASBOX_QUEUE_LIFETIME:-1d}" \
-      "bounce_queue_lifetime=${ALIASBOX_QUEUE_LIFETIME:-1d}"
+      "bounce_queue_lifetime=${ALIASBOX_QUEUE_LIFETIME:-1d}" \
+      "queue_minfree=$QUEUE_MINFREE"
 
 if [ "$IN_MODE" = none ]; then
   apply "smtpd_tls_security_level=none"
@@ -156,7 +175,10 @@ apply "relayhost=$RELAYHOST" \
       "smtp_tls_CAfile=${ALIASBOX_RELAY_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}" \
       "smtp_tls_wrappermode=$WRAPPER" \
       "smtp_tls_loglevel=1" \
-      "smtp_destination_concurrency_limit=${ALIASBOX_RELAY_CONCURRENCY:-20}" \
+      "smtp_destination_concurrency_limit=$CONC" \
+      "smtp_initial_destination_concurrency=$CONC" \
+      "smtp_destination_concurrency_failed_cohort_limit=10" \
+      "minimal_backoff_time=$RETRY_MIN" "maximal_backoff_time=$RETRY_MAX" "queue_run_delay=$RETRY_MIN" \
       "smtp_destination_rate_delay=${ALIASBOX_RELAY_RATE_DELAY:-0s}" \
       "smtp_connection_cache_on_demand=yes"
 if [ -n "${ALIASBOX_RELAY_USER:-}" ]; then
