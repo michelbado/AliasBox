@@ -44,7 +44,7 @@ AliasBox is **not** an open relay: only configured source IPs may send, only to 
 
 | Port | Default bind | Protocol | Used by | Exposure |
 |---|---|---|---|---|
-| **25** | all interfaces (`ALIASBOX_SMTP_INTERFACES`) | SMTP (inbound is plain unless you add Postfix TLS) | your platforms | Must be reachable by the platforms; the sender policy refuses every IP not listed under *Sources* with `550` at connect. Firewall it to the platform IPs as well. |
+| **25** | all interfaces (`ALIASBOX_SMTP_INTERFACES`) | SMTP; STARTTLS when `ALIASBOX_SMTP_TLS_CERT`/`_KEY` are set | your platforms | Must be reachable by the platforms; the sender policy refuses every IP not listed under *Sources* with `550` at connect. Firewall it to the platform IPs as well. Plain SMTP unless a certificate is configured. |
 | **8080** | `0.0.0.0` (`ALIASBOX_HTTP_ADDR`) | HTTP (HTTPS if `HTTP_CERT`/`HTTP_KEY` set, TLS 1.3 only) | admins (UI), platforms and scripts (API), Prometheus (`/metrics`) | Plain HTTP by default: put TLS in front (or set cert/key) and firewall it. |
 | **9001** | `127.0.0.1` | Postfix socketmap | Postfix only | **Never expose**: no authentication. |
 | **9002** | `127.0.0.1` | Postfix policy | Postfix only | **Never expose**: no authentication. |
@@ -68,7 +68,7 @@ address, relay answer).
 
 **Observability**: dashboard counters, Health page, public `/healthz`, authenticated Prometheus `/metrics`, HTTP access log (section 8).
 
-**Security**: roles, bcrypt passwords with forced change, login throttling (8 failures per address or per username in 15 minutes block further attempts; addresses on the **trusted login list**, managed by a superadmin, are never blocked and never cause a block, but still need the right username and password), `HttpOnly` + `SameSite=Strict` session cookies (12 h), CSRF
+**Security**: STARTTLS on the platform-facing SMTP port (optional or required), roles, bcrypt passwords with forced change, login throttling (8 failures per address or per username in 15 minutes block further attempts; addresses on the **trusted login list**, managed by a superadmin, are never blocked and never cause a block, but still need the right username and password), `HttpOnly` + `SameSite=Strict` session cookies (12 h), CSRF
 header, strict CSP, API keys stored hashed and shown once, real addresses encrypted at rest, hash-chained admin audit.
 
 ## 5. Roles and permissions
@@ -144,6 +144,7 @@ crit < 5% or 1 GB. Host CPU, memory, network and disk IOPS are not collected: ru
 | `MAP_ADDR`, `POLICY_ADDR` | `127.0.0.1:9001`, `127.0.0.1:9002` | Postfix hook listeners. |
 | `SMTP_CHECK` | `127.0.0.1:25` | Where the health check probes Postfix. |
 | `SMTP_INTERFACES` | `all` | Postfix `inet_interfaces` for port 25. |
+| `SMTP_TLS_CERT`, `SMTP_TLS_KEY`, `SMTP_TLS`, `SMTP_TLS_MIN` | none, `may` once a certificate is set, `TLSv1.2` | TLS for mail coming **in** from platforms. `may` = STARTTLS offered, clear text still accepted; `encrypt` = a client that does not use STARTTLS is refused with 530; `none` = off. `SMTP_TLS_MIN` is the oldest protocol accepted (lower it only for old platforms). Implicit TLS on port 465 for inbound mail is not offered, only STARTTLS on port 25. `deploy/make-selfsigned-cert.sh <host>` makes a lab certificate. |
 | `RELAY_HOST`, `RELAY_USER`, `RELAY_PASS`, `RELAY_TLS`, `RELAY_TLS_WRAPPER`, `RELAY_CA_FILE` | `RELAY_TLS=verify` | Upstream relay as `host:port` (see *Relay compatibility* below). `RELAY_USER`/`RELAY_PASS` may be empty for a relay that allow-lists by IP. `verify` = encrypted and the relay certificate is checked against `RELAY_CA_FILE` (default: the system CA bundle); `encrypt` = encrypted but not verified; `none` = lab only. `RELAY_TLS_WRAPPER` = `yes` for implicit TLS (automatic on port 465), `no` for STARTTLS. |
 | `ENVELOPE_FROM` | | Envelope sender towards the relay (its domain must be verified there); bounce notices come back to it. |
 | `RELAY_CONCURRENCY`, `RELAY_RATE_DELAY`, `QUEUE_LIFETIME`, `MAX_MSG_BYTES` | 20, none, `1d`, 25 MB | Throughput and queue limits (Postfix). |

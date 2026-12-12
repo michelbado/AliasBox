@@ -24,6 +24,24 @@ case "$WRAPPER" in yes|no) ;; *) echo "ALIASBOX_RELAY_TLS_WRAPPER must be yes or
 [ "$RELAY_TLS" = none ] && WRAPPER=no
 
 apply() { "${PC[@]}" -e "$@"; }
+fail() { echo "$*" >&2; exit 2; }
+
+# --- inbound TLS: platforms -> AliasBox on port 25 (STARTTLS) ---
+#   ALIASBOX_SMTP_TLS_CERT / ALIASBOX_SMTP_TLS_KEY   PEM files (certificate chain, private key; readable by root)
+#   ALIASBOX_SMTP_TLS = none | may | encrypt         default: may when a certificate is configured, otherwise none
+#       may      offer STARTTLS; platforms that cannot use TLS can still connect in clear
+#       encrypt  require STARTTLS: a platform that does not use TLS is refused (530)
+#   ALIASBOX_SMTP_TLS_MIN = TLSv1.2 (default) | TLSv1.3 | TLSv1.1 | TLSv1   oldest protocol accepted
+IN_CERT="${ALIASBOX_SMTP_TLS_CERT:-}"; IN_KEY="${ALIASBOX_SMTP_TLS_KEY:-}"; IN_MIN="${ALIASBOX_SMTP_TLS_MIN:-TLSv1.2}"
+IN_MODE="${ALIASBOX_SMTP_TLS:-}"
+if [ -z "$IN_MODE" ]; then [ -n "$IN_CERT" ] && IN_MODE=may || IN_MODE=none; fi
+case "$IN_MODE" in none|may|encrypt) ;; *) fail "ALIASBOX_SMTP_TLS must be none, may or encrypt";; esac
+case "$IN_MIN" in TLSv1|TLSv1.1|TLSv1.2|TLSv1.3) ;; *) fail "ALIASBOX_SMTP_TLS_MIN must be TLSv1, TLSv1.1, TLSv1.2 or TLSv1.3";; esac
+if [ "$IN_MODE" != none ]; then
+  [ -n "$IN_CERT" ] && [ -n "$IN_KEY" ] || fail "ALIASBOX_SMTP_TLS=$IN_MODE needs ALIASBOX_SMTP_TLS_CERT and ALIASBOX_SMTP_TLS_KEY"
+  [ -r "$IN_CERT" ] || fail "cannot read ALIASBOX_SMTP_TLS_CERT ($IN_CERT)"
+  [ -r "$IN_KEY" ] || fail "cannot read ALIASBOX_SMTP_TLS_KEY ($IN_KEY)"
+fi
 
 apply "compatibility_level=3.6" \
       "myhostname=$ALIASBOX_HOSTNAME" \
@@ -37,6 +55,17 @@ apply "compatibility_level=3.6" \
       "message_size_limit=${ALIASBOX_MAX_MSG_BYTES:-26214400}" \
       "maximal_queue_lifetime=${ALIASBOX_QUEUE_LIFETIME:-1d}" \
       "bounce_queue_lifetime=${ALIASBOX_QUEUE_LIFETIME:-1d}"
+
+if [ "$IN_MODE" = none ]; then
+  apply "smtpd_tls_security_level=none"
+else
+  apply "smtpd_tls_security_level=$IN_MODE" \
+        "smtpd_tls_cert_file=$IN_CERT" \
+        "smtpd_tls_key_file=$IN_KEY" \
+        "smtpd_tls_protocols=>=$IN_MIN" \
+        "smtpd_tls_mandatory_protocols=>=$IN_MIN" \
+        "smtpd_tls_loglevel=1"
+fi
 
 # --- the masking domains and the alias lookup (AliasBox socketmap) ---
 apply "virtual_alias_domains=$DOMAINS_SP" \

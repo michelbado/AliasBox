@@ -216,3 +216,72 @@ func TestPostfixConfigSupportsStartTLSAndImplicitTLSRelays(t *testing.T) {
 		t.Error("ALIASBOX_RELAY_TLS_WRAPPER=maybe must be refused")
 	}
 }
+
+// Inbound TLS (platform -> AliasBox on port 25): off unless a certificate is configured, "may" by default once it is,
+// "encrypt" refuses clients that do not use STARTTLS; wrong combinations are refused instead of silently ignored.
+func TestPostfixConfigInboundTLSModes(t *testing.T) {
+	postconf, err := exec.LookPath("postconf")
+	if err != nil {
+		t.Skip("postconf not installed")
+	}
+	files := t.TempDir()
+	cert, key := filepath.Join(files, "cert.pem"), filepath.Join(files, "key.pem")
+	os.WriteFile(cert, []byte("x"), 0o644)
+	os.WriteFile(key, []byte("x"), 0o600)
+	cases := []struct {
+		name      string
+		env       []string
+		wantFail  bool
+		level, mi string
+	}{
+		{"no certificate: TLS off (as before)", nil, false, "none", ""},
+		{"certificate set: STARTTLS offered, clear text still allowed", []string{"ALIASBOX_SMTP_TLS_CERT=" + cert, "ALIASBOX_SMTP_TLS_KEY=" + key}, false, "may", ">=TLSv1.2"},
+		{"encrypt: STARTTLS required", []string{"ALIASBOX_SMTP_TLS=encrypt", "ALIASBOX_SMTP_TLS_CERT=" + cert, "ALIASBOX_SMTP_TLS_KEY=" + key}, false, "encrypt", ">=TLSv1.2"},
+		{"minimum protocol TLS 1.3", []string{"ALIASBOX_SMTP_TLS_CERT=" + cert, "ALIASBOX_SMTP_TLS_KEY=" + key, "ALIASBOX_SMTP_TLS_MIN=TLSv1.3"}, false, "may", ">=TLSv1.3"},
+		{"old platform: minimum protocol TLS 1.0", []string{"ALIASBOX_SMTP_TLS_CERT=" + cert, "ALIASBOX_SMTP_TLS_KEY=" + key, "ALIASBOX_SMTP_TLS_MIN=TLSv1"}, false, "may", ">=TLSv1"},
+		{"explicit none with a certificate present", []string{"ALIASBOX_SMTP_TLS=none", "ALIASBOX_SMTP_TLS_CERT=" + cert, "ALIASBOX_SMTP_TLS_KEY=" + key}, false, "none", ""},
+		{"encrypt without certificate is refused", []string{"ALIASBOX_SMTP_TLS=encrypt"}, true, "", ""},
+		{"certificate without key is refused", []string{"ALIASBOX_SMTP_TLS_CERT=" + cert}, true, "", ""},
+		{"unreadable certificate is refused", []string{"ALIASBOX_SMTP_TLS_CERT=/nonexistent/c.pem", "ALIASBOX_SMTP_TLS_KEY=" + key}, true, "", ""},
+		{"unknown mode is refused", []string{"ALIASBOX_SMTP_TLS=sometimes", "ALIASBOX_SMTP_TLS_CERT=" + cert, "ALIASBOX_SMTP_TLS_KEY=" + key}, true, "", ""},
+		{"unknown protocol is refused", []string{"ALIASBOX_SMTP_TLS_CERT=" + cert, "ALIASBOX_SMTP_TLS_KEY=" + key, "ALIASBOX_SMTP_TLS_MIN=SSLv3"}, true, "", ""},
+	}
+	for _, c := range cases {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			os.WriteFile(filepath.Join(dir, "main.cf"), []byte("queue_directory = "+dir+"\n"), 0o644)
+			cmd := exec.Command("bash", "deploy/postfix-config.sh", dir)
+			cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "ALIASBOX_DOMAINS=mask.example.test", "ALIASBOX_HOSTNAME=mx.example.test", "ALIASBOX_ENVELOPE_FROM=bounce@example.test", "ALIASBOX_RELAY_HOST=relay.example.com:587"}, c.env...)
+			out, err := cmd.CombinedOutput()
+			if c.wantFail {
+				if err == nil {
+					t.Fatalf("must be refused")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("config script failed: %v\n%s", err, out)
+			}
+			get := func(k string) string {
+				b, _ := exec.Command(postconf, "-c", dir, "-h", k).Output()
+				return strings.TrimSpace(string(b))
+			}
+			if got := get("smtpd_tls_security_level"); got != c.level {
+				t.Errorf("smtpd_tls_security_level = %q, want %q", got, c.level)
+			}
+			if c.level != "none" {
+				if got := get("smtpd_tls_protocols"); got != c.mi {
+					t.Errorf("smtpd_tls_protocols = %q, want %q", got, c.mi)
+				}
+				if got := get("smtpd_tls_mandatory_protocols"); got != c.mi {
+					t.Errorf("smtpd_tls_mandatory_protocols = %q, want %q", got, c.mi)
+				}
+				if get("smtpd_tls_cert_file") == "" || get("smtpd_tls_key_file") == "" {
+					t.Errorf("certificate or key not configured")
+				}
+			}
+		})
+	}
+}

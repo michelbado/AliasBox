@@ -19,7 +19,7 @@ def sh(*a, **k): return subprocess.run(a, capture_output=True, text=True, **k)
 env = dict(os.environ, ALIASBOX_DOMAINS="notify.maskdomain.local,alt.maskdomain.local", ALIASBOX_HOSTNAME="mx.test.local",
            ALIASBOX_ENVELOPE_FROM="bounce@example.test", ALIASBOX_RELAY_HOST=f"127.0.0.1:{RELAY}", ALIASBOX_RELAY_TLS="none",
            ALIASBOX_MAIL_LOG=f"{P}/log/mail.log", ALIASBOX_DATA=f"{P}/ab/data", ALIASBOX_LOG_DIR=f"{P}/ab/log",
-           ALIASBOX_COOKIE_SECURE="false", ALIASBOX_SMTP_CHECK=f"127.0.0.1:{SMTP}", ALIASBOX_POSTFIX_CONFIG_DIR=f"{P}/etc", ALIASBOX_HTTP_ADDR=f"127.0.0.1:{HTTP}")
+           ALIASBOX_COOKIE_SECURE="false", ALIASBOX_SMTP_TLS_CERT=f"{P}/tls/cert.pem", ALIASBOX_SMTP_TLS_KEY=f"{P}/tls/key.pem", ALIASBOX_SMTP_CHECK=f"127.0.0.1:{SMTP}", ALIASBOX_POSTFIX_CONFIG_DIR=f"{P}/etc", ALIASBOX_HTTP_ADDR=f"127.0.0.1:{HTTP}")
 
 def start_relay():
     f = open(f"{P}/relay.log", "a")
@@ -68,7 +68,8 @@ def cleanup():
 
 try:
     sh(os.path.join(ROOT, "tools/pftest/instance.sh"), "stop", P)
-    shutil.rmtree(P, ignore_errors=True); os.makedirs(f"{P}/ab/data"); os.makedirs(f"{P}/ab/log"); os.makedirs(f"{P}/log")
+    shutil.rmtree(P, ignore_errors=True); os.makedirs(f"{P}/ab/data"); os.makedirs(f"{P}/ab/log"); os.makedirs(f"{P}/log"); os.makedirs(f"{P}/tls")
+    r = sh("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=mx.test.local", "-keyout", f"{P}/tls/key.pem", "-out", f"{P}/tls/cert.pem"); assert r.returncode == 0, r.stderr
     for t, out in (("fakerelay", f"{P}/fakerelay"), (".", f"{P}/aliasbox")):
         r = sh("go", "build", "-o", out, "./tools/fakerelay" if t == "fakerelay" else ".", cwd=ROOT); assert r.returncode == 0, r.stderr
     start_relay()
@@ -125,6 +126,33 @@ try:
     check("search by client IP over an explicit range", len(api("GET", "/logs/search?q=127.0.0.1&from=" + time.strftime("%Y-%m-%d", time.gmtime(time.time() - 5 * 86400)))[1]["transactions"]) >= 3)
     rej = api("GET", "/logs/search?q=nobody@notify.maskdomain.local")[1]
     check("search finds rejected attempts (no queue id)", len(rej.get("events", [])) >= 1)
+
+    # --- inbound TLS: STARTTLS on the platform-facing port (certificate configured -> "may"; then switched to "encrypt")
+    import ssl
+    tctx = ssl.create_default_context(); tctx.check_hostname = False; tctx.verify_mode = ssl.CERT_NONE   # self-signed test certificate
+    def send_tls(subj, use_tls=True):
+        s = smtplib.SMTP("127.0.0.1", SMTP, timeout=20)
+        try:
+            s.ehlo()
+            if use_tls: s.starttls(context=tctx); s.ehlo()
+            s.sendmail("alerts@trading.example", ["mask1@notify.maskdomain.local"], f"From: alerts@trading.example\r\nTo: mask1@notify.maskdomain.local\r\nSubject: {subj}\r\nMessage-ID: <{subj}-{time.time()}@t.example>\r\n\r\nbody\r\n")
+            return 250, (s.sock.version() if use_tls else "plain")
+        except smtplib.SMTPSenderRefused as e: return e.smtp_code, e.smtp_error.decode()
+        finally:
+            try: s.quit()
+            except Exception: pass
+    s = smtplib.SMTP("127.0.0.1", SMTP, timeout=20); s.ehlo(); offered = s.has_extn("starttls"); s.quit()
+    check("port 25 offers STARTTLS once a certificate is configured", offered)
+    n0 = len(relay_lines()); code, ver = send_tls("tls-may")
+    check("mail sent over STARTTLS (TLS 1.2 or 1.3) is accepted and relayed", code == 250 and ver in ("TLSv1.2", "TLSv1.3") and wait(lambda: len(relay_lines()) > n0), (code, ver))
+    check("Postfix logs the inbound TLS session", wait(lambda: "TLS connection established from" in open(f"{P}/log/mail.log").read(), 5))
+    check("clear text is still accepted in 'may' mode (platforms without TLS)", send_tls("plain-may", use_tls=False)[0] == 250)
+    sh("postconf", "-c", f"{P}/etc", "-e", "smtpd_tls_security_level=encrypt"); sh("postfix", "-c", f"{P}/etc", "reload"); time.sleep(1.5)
+    code, msg = send_tls("plain-encrypt", use_tls=False)
+    check("'encrypt' mode refuses a client that does not use TLS (530)", code == 530, (code, msg))
+    n0 = len(relay_lines()); code, ver = send_tls("tls-encrypt")
+    check("'encrypt' mode accepts the same client over STARTTLS", code == 250 and wait(lambda: len(relay_lines()) > n0), (code, ver))
+    sh("postconf", "-c", f"{P}/etc", "-e", "smtpd_tls_security_level=may"); sh("postfix", "-c", f"{P}/etc", "reload"); time.sleep(1.5)
 
     # --- queue: relay down -> deferred -> visible -> cancelled on disable
     for p in list(procs):
