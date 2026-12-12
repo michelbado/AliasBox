@@ -45,7 +45,7 @@ AliasBox is **not** an open relay: only configured source IPs may send, only to 
 | Port | Default bind | Protocol | Used by | Exposure |
 |---|---|---|---|---|
 | **25** | all interfaces (`ALIASBOX_SMTP_INTERFACES`) | SMTP; STARTTLS when `ALIASBOX_SMTP_TLS_CERT`/`_KEY` are set | your platforms | Must be reachable by the platforms; the sender policy refuses every IP not listed under *Sources* with `550` at connect. Firewall it to the platform IPs as well. Plain SMTP unless a certificate is configured. |
-| **8080** | `0.0.0.0` (`ALIASBOX_HTTP_ADDR`) | HTTP (HTTPS if `HTTP_CERT`/`HTTP_KEY` set, TLS 1.3 only) | admins (UI), platforms and scripts (API), Prometheus (`/metrics`) | Plain HTTP by default: put TLS in front (or set cert/key) and firewall it. |
+| **8080** | `0.0.0.0` (`ALIASBOX_HTTP_ADDR`; `127.0.0.1` in the env example) | HTTPS if `HTTP_CERT`/`HTTP_KEY` are set (TLS 1.3, or 1.2 with `HTTP_TLS_MIN=1.2`); otherwise plain HTTP behind a declared proxy or on loopback | admins (UI), platforms and scripts (API), Prometheus (`/metrics`) | A listener reachable from the network must be HTTPS, behind a proxy declared with `BEHIND_PROXY`, or explicitly allowed as plain (`ALLOW_PLAIN_HTTP`); otherwise AliasBox refuses to start. See *Web UI and API over HTTPS*. Firewall it. |
 | **9001** | `127.0.0.1` | Postfix socketmap | Postfix only | **Never expose**: no authentication. |
 | **9002** | `127.0.0.1` | Postfix policy | Postfix only | **Never expose**: no authentication. |
 | **587** or **2525** or **465** (outbound) | n/a | SMTP + STARTTLS (587, 2525) or implicit TLS (465), SASL login | Postfix to the relay | Outbound only. The port is whatever your relay offers (`ALIASBOX_RELAY_HOST`). |
@@ -138,8 +138,11 @@ crit < 5% or 1 GB. Host CPU, memory, network and disk IOPS are not collected: ru
 | `HOSTNAME` | `aliasbox.local` | Public host name (Postfix `myhostname`, banner). |
 | `DATA` | `/var/lib/aliasbox` | Database and master key. |
 | `HTTP_ADDR` | `0.0.0.0:8080` | UI and API listener. |
-| `HTTP_CERT`, `HTTP_KEY` | empty | Enable HTTPS (TLS 1.3). |
-| `COOKIE_SECURE` | `true` | `Secure` flag on the session cookie (set `false` only for plain-HTTP labs). |
+| `HTTP_CERT`, `HTTP_KEY` | empty | Serve HTTPS from AliasBox itself. |
+| `HTTP_TLS_MIN` | `1.3` | Oldest TLS version of the built-in HTTPS (`1.2` for old API clients; 1.0 and 1.1 are never accepted). |
+| `BEHIND_PROXY` | `false` | Declares that a web proxy in front terminates HTTPS and talks plain HTTP to AliasBox (enables HSTS, keeps cookies `Secure`). |
+| `ALLOW_PLAIN_HTTP` | `false` | Labs only: allow plain HTTP on a non-loopback address. Cookies are then not `Secure` (a browser would reject them over HTTP) and the Health page warns. |
+| `COOKIE_SECURE` | `true` (`false` with `ALLOW_PLAIN_HTTP`) | `Secure` flag on the session cookie; an explicit value always wins. |
 | `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` from a reverse proxy. |
 | `MAP_ADDR`, `POLICY_ADDR` | `127.0.0.1:9001`, `127.0.0.1:9002` | Postfix hook listeners. |
 | `SMTP_CHECK` | `127.0.0.1:25` | Where the health check probes Postfix. |
@@ -167,6 +170,32 @@ All under `/api/v1`, `Authorization: Bearer abk_...` or the UI session cookie (s
 | Queue | `GET /queue`, `POST /queue/{id}/retry`, `POST /queue/{id}/cancel` |
 | Admin | `/users`, `/sources`, `/apikeys`, `/trusted-logins` (superadmin) |
 | Status | `GET /stats`, `GET /health`; outside `/api/v1`: `GET /healthz`, `GET /metrics` |
+
+### Web UI and API over HTTPS
+
+The UI and API carry passwords, API keys and session cookies, so AliasBox refuses to listen on a network address as plain HTTP unless you say how it is protected. Three ways:
+
+1. **A web proxy in front (common).** nginx, Caddy, Traefik or a cloud load balancer terminates HTTPS and talks plain HTTP to AliasBox on the same machine or a private network. Set `ALIASBOX_BEHIND_PROXY=true` and bind `ALIASBOX_HTTP_ADDR` to `127.0.0.1:8080` (or a private address that only the proxy can reach). Plain HTTP between proxy and AliasBox is fine on one machine or a private network. Example nginx server block:
+
+```
+server {
+    listen 443 ssl;
+    server_name aliasbox.example.com;
+    ssl_certificate     /etc/letsencrypt/live/aliasbox.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/aliasbox.example.com/privkey.pem;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;   # overwrite, never append: AliasBox trusts the last entry (only with ALIASBOX_TRUST_PROXY=true)
+        client_max_body_size 2m;
+    }
+}
+```
+   Caddy: `aliasbox.example.com { reverse_proxy 127.0.0.1:8080 }`. If you want AliasBox to see real client addresses (login throttle, audit), also set `ALIASBOX_TRUST_PROXY=true`, and make sure nothing but the proxy can reach port 8080.
+2. **HTTPS from AliasBox itself.** Set `ALIASBOX_HTTP_CERT` and `ALIASBOX_HTTP_KEY` (PEM files; `deploy/make-selfsigned-cert.sh` makes a lab certificate). TLS 1.3 only unless `ALIASBOX_HTTP_TLS_MIN=1.2`. Restart AliasBox after the certificate is renewed.
+3. **This machine only.** `ALIASBOX_HTTP_ADDR=127.0.0.1:8080` and reach it through an SSH tunnel.
+
+For labs there is an explicit opt-out, `ALIASBOX_ALLOW_PLAIN_HTTP=true`; the Health page then shows a warning (component *Web UI / API encryption*).
 
 ### Relay compatibility
 

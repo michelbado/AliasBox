@@ -216,7 +216,7 @@ func (a *App) newHTTPServer() *http.Server {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-		if a.cfg.HTTPCert != "" || a.cfg.CookieSecure {
+		if a.cfg.HTTPCert != "" || a.cfg.HTTPBehindProxy { // the browser must stay on HTTPS
 			h.Set("Strict-Transport-Security", "max-age=31536000")
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
@@ -226,6 +226,10 @@ func (a *App) newHTTPServer() *http.Server {
 	})
 	s := &http.Server{Addr: a.cfg.HTTPAddr, Handler: a.withAccessLog(root), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second}
-	s.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13}
+	min := uint16(tls.VersionTLS13)
+	if a.cfg.HTTPMinTLS == "1.2" {
+		min = tls.VersionTLS12
+	}
+	s.TLSConfig = &tls.Config{MinVersion: min}
 	return s
 }

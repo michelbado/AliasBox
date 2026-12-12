@@ -3,7 +3,9 @@ package main
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -34,7 +36,12 @@ type Config struct {
 	TrustProxy   bool // trust X-Forwarded-For for the HTTP API
 	HTTPCert     string
 	HTTPKey      string
-	MasterKey    []byte
+
+	// How the web UI/API is protected (see httpExposure): own certificate, a TLS-terminating proxy in front, or plain HTTP.
+	HTTPBehindProxy bool   // a proxy in front terminates HTTPS and talks plain HTTP to us
+	AllowPlainHTTP  bool   // explicit acknowledgement: plain HTTP reachable from the network
+	HTTPMinTLS      string // "1.3" (default) or "1.2": oldest TLS version of the built-in HTTPS listener
+	MasterKey       []byte
 }
 
 func env(k, def string) string {
@@ -79,11 +86,16 @@ func loadConfig() (*Config, error) {
 		SearchBin:        env("SEARCH_BIN", "rg"),
 		PostfixConfigDir: env("POSTFIX_CONFIG_DIR", ""),
 		PostfixSudo:      envBool("POSTFIX_SUDO", false),
-		CookieSecure:     envBool("COOKIE_SECURE", true),
+		HTTPBehindProxy:  envBool("BEHIND_PROXY", false),
+		AllowPlainHTTP:   envBool("ALLOW_PLAIN_HTTP", false),
+		HTTPMinTLS:       env("HTTP_TLS_MIN", ""),
 		TrustProxy:       envBool("TRUST_PROXY", false),
 		HTTPCert:         env("HTTP_CERT", ""),
 		HTTPKey:          env("HTTP_KEY", ""),
 	}
+	// A Secure cookie is never accepted by a browser over plain HTTP, so acknowledged plain HTTP (labs) turns it off by default;
+	// an explicit ALIASBOX_COOKIE_SECURE always wins.
+	c.CookieSecure = envBool("COOKIE_SECURE", !c.AllowPlainHTTP || c.HTTPCert != "")
 	for _, d := range strings.Split(env("DOMAINS", ""), ",") {
 		if d = strings.ToLower(strings.TrimSpace(d)); d != "" {
 			c.Domains = append(c.Domains, d)
@@ -137,4 +149,50 @@ func (c *Config) ownsDomain(d string) bool {
 		}
 	}
 	return false
+}
+
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// httpExposure decides how the web UI and API are protected and refuses unsafe combinations. Returns one of:
+//
+//	"tls"                own certificate: the listener speaks HTTPS
+//	"proxy"              the operator declares a proxy in front that terminates HTTPS and talks plain HTTP to us
+//	"loopback"           plain HTTP, reachable from this machine only
+//	"plain-acknowledged" plain HTTP reachable from the network, explicitly allowed (labs): passwords and session cookies are not encrypted
+//
+// A listener that is reachable from the network and is none of these refuses to start.
+func (c *Config) httpExposure() (string, error) {
+	if (c.HTTPCert != "") != (c.HTTPKey != "") {
+		if c.HTTPCert == "" {
+			return "", errors.New("ALIASBOX_HTTP_KEY is set but ALIASBOX_HTTP_CERT is not")
+		}
+		return "", errors.New("ALIASBOX_HTTP_CERT is set but ALIASBOX_HTTP_KEY is not")
+	}
+	if c.HTTPMinTLS != "" && c.HTTPMinTLS != "1.2" && c.HTTPMinTLS != "1.3" {
+		return "", errors.New("ALIASBOX_HTTP_TLS_MIN must be 1.2 or 1.3")
+	}
+	switch {
+	case c.HTTPCert != "":
+		return "tls", nil
+	case c.HTTPBehindProxy:
+		return "proxy", nil
+	case isLoopbackAddr(c.HTTPAddr):
+		return "loopback", nil
+	case c.AllowPlainHTTP:
+		return "plain-acknowledged", nil
+	}
+	return "", fmt.Errorf("the web UI/API would listen on %s as plain HTTP: logins, API keys and session cookies would cross the network unencrypted. "+
+		"Choose one: (1) HTTPS here: set ALIASBOX_HTTP_CERT and ALIASBOX_HTTP_KEY; (2) a web proxy in front that terminates HTTPS: set ALIASBOX_BEHIND_PROXY=true "+
+		"(and bind ALIASBOX_HTTP_ADDR to 127.0.0.1 or a private address); (3) this machine only: ALIASBOX_HTTP_ADDR=127.0.0.1:8080; "+
+		"(4) labs only, you accept clear text: ALIASBOX_ALLOW_PLAIN_HTTP=true", c.HTTPAddr)
 }

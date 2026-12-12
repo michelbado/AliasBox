@@ -210,6 +210,27 @@ func (a *App) checkLogs() compStatus {
 	return compStatus{"logs", st, strings.Join(notes, "; ")}
 }
 
+// checkWebTLS says how the web UI and API are protected (the same decision the startup guard makes).
+func (a *App) checkWebTLS() compStatus {
+	mode, err := a.cfg.httpExposure()
+	if err != nil {
+		return compStatus{"web_tls", "crit", "the web interface configuration is invalid"}
+	}
+	switch mode {
+	case "tls":
+		min := "TLS 1.3"
+		if a.cfg.HTTPMinTLS == "1.2" {
+			min = "TLS 1.2 or newer"
+		}
+		return compStatus{"web_tls", "ok", "served over HTTPS (" + min + ")"}
+	case "proxy":
+		return compStatus{"web_tls", "ok", "plain HTTP behind a web proxy that terminates HTTPS (declared by the operator): only the proxy may reach this port"}
+	case "loopback":
+		return compStatus{"web_tls", "ok", "plain HTTP, reachable from this machine only"}
+	}
+	return compStatus{"web_tls", "warn", "plain HTTP reachable from the network (explicitly allowed): passwords and session cookies are not encrypted"}
+}
+
 func (a *App) checkProcess() compStatus {
 	return compStatus{"process", "ok", fmt.Sprintf("%d goroutines, %s memory, %d open files, %d 5xx responses since start",
 		goroutines(), humanBytes(int64(heapAlloc())), openFDs(), metrics.http[5].Load())}
@@ -225,7 +246,7 @@ func (a *App) healthDetail() *healthReport {
 	rep := &healthReport{Status: "ok", CheckedAt: time.Now().Unix(), Version: version, UptimeSecs: int64(time.Since(startedAt).Seconds())}
 	rep.Components = []compStatus{
 		{"api", "ok", "answering requests"},
-		a.checkDB(), a.checkMap(), a.checkPolicy(), a.checkSMTP(), a.checkQueue(), a.checkRelay(),
+		a.checkDB(), a.checkMap(), a.checkPolicy(), a.checkSMTP(), a.checkQueue(), a.checkRelay(), a.checkWebTLS(),
 		a.checkDisk("disk_data", a.cfg.DataDir), a.checkDisk("disk_log", a.cfg.LogDir), a.checkLogs(), a.checkProcess(),
 	}
 	for _, c := range rep.Components {

@@ -80,6 +80,11 @@ func main() {
 		db.Close()
 		return
 	case "serve":
+		mode, err := cfg.httpExposure()
+		if err != nil {
+			log.Fatalf("web interface: %v", err)
+		}
+		log.Printf("web interface: %s on %s", mode, cfg.HTTPAddr)
 	default:
 		log.Fatalf("unknown command %q (serve | reset-password <user> | version)", cmd)
 	}
