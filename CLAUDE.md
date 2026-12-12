@@ -6,7 +6,7 @@ AliasBox is a mail-masking gateway: platforms send to `alias@<masking domain>` a
 
 ## Work tracking
 
-`BACKLOG.md` lists all open items; `COMPLETED.md` lists finished items with date and regression test name. Keep both current: add new work to the backlog when discovered; when an item is finished, move it to `COMPLETED.md` (date, the name of the automated test that covers it, or an explicit "none") and remove it from the backlog. Do not invent test names.
+`BACKLOG.md` lists all open items; `COMPLETED.md` lists finished items with date and regression test name. Keep both current: add new work to the backlog when discovered; when an item is finished, move it to `COMPLETED.md` (date, the name of the automated test that covers it, or an explicit "none") and remove it from the backlog. Do not invent test names. **Commit to git (locally, no push) as each item is finished**, in the same commit as its BACKLOG/COMPLETED update, with the item id in the message; check the staged file list for secrets or binaries first.
 
 ## Commands
 
