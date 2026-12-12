@@ -118,6 +118,9 @@ func (a *App) tailMailLog(ctx context.Context) {
 			}
 			line := strings.TrimRight(pending+s, "\r\n")
 			pending = ""
+			if a.isFailureNotice(line) {
+				continue // Postfix's own failure notice to the envelope address: not mail of a client, must not count as relayed/discarded
+			}
 			if c := classifyMailLine(line); c != "" {
 				if ts, ok := parseLogTS(line); ok {
 					a.cnt.AddAt(ts, c)
@@ -125,4 +128,9 @@ func (a *App) tailMailLog(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// isFailureNotice: a delivery line whose recipient is the envelope address (ALIASBOX_ENVELOPE_FROM), i.e. a failure notice.
+func (a *App) isFailureNotice(line string) bool {
+	return a.cfg.EnvelopeFrom != "" && strings.Contains(strings.ToLower(line), "to=<"+a.cfg.EnvelopeFrom+">")
 }

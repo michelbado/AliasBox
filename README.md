@@ -102,5 +102,5 @@ The harness runs a private Postfix instance under `/var/tmp` on non-standard por
 
 * Tested against one provider's sandbox account (accepts, never delivers); not yet tested delivering to real inboxes with a production account, nor with other providers, nor the install script / systemd unit / sudo rule on a clean host.
 * Log search over 60 days at the full 300 k/hour is slow without an index (see above).
-* No SMTP AUTH for senders (IP allowlist only), no 2FA, no DSN/bounce webhook processing, no outbound DKIM (the relay signs).
-* Postfix bounce notices for undeliverable mail go to `ALIASBOX_ENVELOPE_FROM`; make sure that mailbox exists or is handled at the relay.
+* No SMTP AUTH for senders (IP allowlist only), no 2FA, no provider webhook processing (delivered/opened/spam status), no outbound DKIM (the relay signs).
+* When the relay refuses a recipient for good (no such mailbox, blocked, quota, unverified sender) Postfix creates a failure notice for the *envelope* sender, never for the platform. By default (`ALIASBOX_BOUNCE_DELIVERY=discard`) that notice is dropped locally: nothing is sent through the relay, nothing can loop, and the notice (which quotes the real address) is stored nowhere. The failure stays visible: Postfix log, dashboard counters, log search and the **Bounces** page (per client, newest first, with the relay's answer; `GET /api/v1/bounces`). Set `ALIASBOX_BOUNCE_DELIVERY=mailbox` to have the notices delivered to `ALIASBOX_ENVELOPE_FROM` instead (that must then be a mailbox somebody reads).

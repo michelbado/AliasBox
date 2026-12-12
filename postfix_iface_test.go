@@ -718,3 +718,41 @@ func TestPostfixConfigRetryAndBurstSettings(t *testing.T) {
 		}
 	}
 }
+
+// B-024: where failure notices go. By default they are dropped locally (nothing leaves through the relay, nothing can loop);
+// "mailbox" delivers them to the envelope address through the relay; anything else is refused.
+func TestPostfixConfigBounceDelivery(t *testing.T) {
+	postconf, err := exec.LookPath("postconf")
+	if err != nil {
+		t.Skip("postconf not installed")
+	}
+	run := func(extra ...string) (string, error) {
+		dir := t.TempDir()
+		os.WriteFile(filepath.Join(dir, "main.cf"), []byte("queue_directory = "+dir+"\n"), 0o644)
+		cmd := exec.Command("bash", "deploy/postfix-config.sh", dir)
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "ALIASBOX_DOMAINS=mask.example.test", "ALIASBOX_HOSTNAME=mx.example.test", "ALIASBOX_ENVELOPE_FROM=bounce@example.test", "ALIASBOX_RELAY_HOST=127.0.0.1:2626", "ALIASBOX_RELAY_TLS=none"}, extra...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return string(out), err
+		}
+		o, _ := exec.Command(postconf, "-c", dir, "-xh", "transport_maps").Output()
+		return strings.TrimSpace(string(o)), nil
+	}
+	for _, c := range []struct {
+		env  []string
+		want bool
+	}{{nil, true}, {[]string{"ALIASBOX_BOUNCE_DELIVERY=discard"}, true}, {[]string{"ALIASBOX_BOUNCE_DELIVERY=mailbox"}, false}} {
+		got, err := run(c.env...)
+		if err != nil {
+			t.Fatalf("%v: %v %s", c.env, err, got)
+		}
+		if has := strings.Contains(got, "bounce@example.test = discard:"); has != c.want {
+			t.Errorf("%v: transport_maps %q, notices dropped locally = %v, want %v", c.env, got, has, c.want)
+		}
+		if !strings.Contains(got, "discard.aliasbox.invalid = discard:") {
+			t.Errorf("%v: the discard route for disabled clients is gone: %q", c.env, got)
+		}
+	}
+	if _, err := run("ALIASBOX_BOUNCE_DELIVERY=forward"); err == nil {
+		t.Error("an unknown ALIASBOX_BOUNCE_DELIVERY must be refused")
+	}
+}

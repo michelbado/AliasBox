@@ -80,6 +80,18 @@ if [ "$IN_MODE" != none ]; then
   [ -r "$IN_KEY" ] || fail "cannot read ALIASBOX_SMTP_TLS_KEY ($IN_KEY)"
 fi
 
+# Failure notices (Postfix tells the envelope sender that a recipient was refused for good): the sender is always ALIASBOX_ENVELOPE_FROM,
+# never the platform. ALIASBOX_BOUNCE_DELIVERY decides where the notice goes:
+#   discard (default)  nowhere: no relay traffic, nothing to loop, and the notice (which quotes the real address) is not stored anywhere;
+#                      the failure stays visible in the Postfix log, the Bounces page, the dashboard counters and log search
+#   mailbox            delivered through the relay to ALIASBOX_ENVELOPE_FROM, which must then be a mailbox somebody reads
+BOUNCE_DELIVERY=${ALIASBOX_BOUNCE_DELIVERY:-discard}
+case "$BOUNCE_DELIVERY" in discard|mailbox) ;; *) fail "ALIASBOX_BOUNCE_DELIVERY must be discard or mailbox";; esac
+TRANSPORTS="inline:{ { discard.aliasbox.invalid = discard: } }"
+if [ "$BOUNCE_DELIVERY" = discard ]; then
+  TRANSPORTS="inline:{ { discard.aliasbox.invalid = discard: } { $ALIASBOX_ENVELOPE_FROM = discard: } }"
+fi
+
 # Bursts (events and news send many notifications at once) and relay refusals:
 #  - all relay connections open at once instead of ramping up, so a burst drains at full speed;
 #  - a temporary refusal (4xx: renewing quota, rate limit) is retried after RETRY_MIN (default 60 s, Postfix's
@@ -152,7 +164,7 @@ done < <("${PC[@]}" -M)
 apply "virtual_alias_domains=$DOMAINS_SP" \
       "virtual_alias_maps=socketmap:inet:$MAP:alias" \
       "smtpd_reject_unlisted_recipient=yes" \
-      "transport_maps=inline:{ { discard.aliasbox.invalid = discard: } }"
+      "transport_maps=$TRANSPORTS"
 
 # --- who may send (AliasBox policy service) and nothing may be relayed elsewhere ---
 apply "smtpd_client_restrictions=check_policy_service inet:$POL" \

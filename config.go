@@ -28,6 +28,7 @@ type Config struct {
 	MapAddr       string   // socketmap server Postfix queries for alias -> destinations
 	PolicyAddr    string   // policy server Postfix queries for sender/recipient checks
 	LogDir        string   // AliasBox activity logs (JSONL, one file per UTC day)
+	EnvelopeFrom  string   // envelope sender towards the relay (failure notices come back to it); used to tell notices from client mail in the log
 	MailLog       string   // Postfix mail log (maillog_file); rotated files sit next to it
 	RetainDays    int      // how long logs are kept / how far back searches may go
 	CompressAfter int      // days a log stays uncompressed (fast to search) before gzip
@@ -93,6 +94,7 @@ func loadConfig() (*Config, error) {
 		MapAddr:          env("MAP_ADDR", "127.0.0.1:9001"),
 		PolicyAddr:       env("POLICY_ADDR", "127.0.0.1:9002"),
 		LogDir:           env("LOG_DIR", "/var/log/aliasbox"),
+		EnvelopeFrom:     strings.ToLower(strings.TrimSpace(env("ENVELOPE_FROM", ""))),
 		MailLog:          env("MAIL_LOG", "/var/log/postfix/mail.log"),
 		RetainDays:       envInt("RETAIN_DAYS", 90),
 		CompressAfter:    envInt("COMPRESS_AFTER_DAYS", 3),
@@ -318,4 +320,12 @@ func (c *Config) checkGuards() error {
 		}
 	}
 	return nil
+}
+
+// QueueLifetimeText describes how long Postfix keeps retrying, for messages shown to the operator.
+func (c *Config) QueueLifetimeText() string {
+	if v := os.Getenv("ALIASBOX_QUEUE_LIFETIME"); v != "" {
+		return v
+	}
+	return "1d"
 }

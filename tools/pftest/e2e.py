@@ -303,6 +303,16 @@ try:
     n0 = len(relay_lines())
     check("after the relay returns the remaining mail is delivered", wait(lambda: any("other.one@example.org" in l for l in relay_lines()), 40))
 
+    # --- B-024: a recipient the relay refuses for good is bounced, listed per client, and the failure notice is dropped locally (default)
+    _, c5 = api("POST", "/clients", {"ref": "500", "emails": ["reject@example.com"], "aliases": ["500"]})
+    send("500@notify.maskdomain.local", "refused-for-good")
+    ok = wait(lambda: any(i["client"] == "500" for i in api("GET", "/bounces?days=1")[1].get("items", [])), 20)
+    code, bl = api("GET", "/bounces?days=1&client=500")
+    row = (bl.get("items") or [{}])[0]
+    check("the refused recipient is listed under its client with the relay's answer", ok and row.get("alias") == "500@notify.maskdomain.local" and row.get("dsn", "").startswith("5.") and "no such user" in row.get("reason", ""), bl)
+    check("the failure notice does not stay in the queue (dropped locally)", wait(lambda: sum(api("GET", "/queue")[1].get("counts", {}).values()) == 0, 20), api("GET", "/queue")[1].get("counts"))
+    check("the failure notice is dropped by Postfix (discard), not sent to the relay", wait(lambda: any("postfix/discard" in l and "to=<bounce@example.test>" in l for l in open(f"{P}/log/mail.log")), 10))
+
     # --- throughput through real Postfix
     api("PATCH", f"/clients/{c2['id']}", {"disabled": False})
     N, T = 3000, 10; n0 = len(relay_lines()); t0 = time.time(); errs = []

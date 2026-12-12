@@ -37,6 +37,7 @@ func (a *App) registerRoutes(m *http.ServeMux) {
 
 	m.HandleFunc("GET "+v+"/activity", a.route("activity:read", a.recentActivity))
 	m.HandleFunc("GET "+v+"/logs/search", a.route("logs:search", a.logSearch))
+	m.HandleFunc("GET "+v+"/bounces", a.route("logs:search", a.listBounces))
 	m.HandleFunc("GET "+v+"/audit", a.route("audit:read", a.queryAudit))
 	m.HandleFunc("GET "+v+"/audit/verify", a.route("audit:verify", func(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {
 		res, err := a.audit.Verify()

@@ -35,7 +35,7 @@ function notice(box, text, ok) { box.replaceChildren(h('div', { class: 'msg ' + 
 const guard = (box, fn) => async (...a) => { try { await fn(...a); } catch (e) { notice(box, e.message); } };
 
 // ---------- shell ----------
-const NAV = [['dashboard', 'Dashboard', 'stats:read'], ['clients', 'Clients', 'clients:read'], ['logs', 'Log search', 'logs:search'],
+const NAV = [['dashboard', 'Dashboard', 'stats:read'], ['clients', 'Clients', 'clients:read'], ['logs', 'Log search', 'logs:search'], ['bounces', 'Bounces', 'logs:search'],
   ['activity', 'Recent activity', 'activity:read'], ['queue', 'Queue', 'queue:read'], ['health', 'Health', 'health:read'], ['audit', 'Audit log', 'audit:read'], ['users', 'Users', 'users:manage'],
   ['sources', 'Sources', 'sources:manage'], ['trusted', 'Trusted logins', 'trusted:manage'], ['certs', 'Certificates', 'certs:manage'], ['keys', 'API keys', 'keys:manage'], ['account', 'Account', '']];
 
@@ -49,7 +49,7 @@ async function render() {
   $app.replaceChildren(h('header', {}, h('span', { class: 'brand' }, 'AliasBox'), nav,
     h('span', { class: 'mut' }, me.username + ' · ' + me.role),
     h('button', { class: 'sec', on: { click: async () => { try { await api('POST', '/auth/logout'); } catch (_) {} me = null; render(); } } }, 'Sign out')), main);
-  const v = { dashboard, clients, logs: logSearch, activity: activityView, audit: () => auditView('audit'), queue, health: healthView, users, sources, trusted: trustedView, certs: certsView, keys, account: m => passwordView(false, m) }[view];
+  const v = { dashboard, clients, logs: logSearch, bounces: bouncesView, activity: activityView, audit: () => auditView('audit'), queue, health: healthView, users, sources, trusted: trustedView, certs: certsView, keys, account: m => passwordView(false, m) }[view];
   try { await v(main); } catch (e) { main.replaceChildren(h('div', { class: 'msg err' }, e.message)); }
 }
 
@@ -183,6 +183,35 @@ async function activityView(main) {
     h('div', { class: 'row' }, lab('Source IP', f.ip), lab('Masked address', f.alias), lab('Decision', f.action), lab('Contains', f.q), h('button', { on: { click: guard(box, load) } }, 'Refresh'))),
     h('div', { class: 'card' }, h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'IP', 'Source', 'Decision', 'Masked address', 'Client', 'Sender', 'Queue id', 'Reason'].map(x => h('th', {}, x)))), body)));
   await load();
+}
+
+// ---------- bounces: recipients the relay refused for good, per client ----------
+async function bouncesView(main) {
+  const box = h('div'), out = h('div');
+  const client = h('input', { placeholder: 'client ref (optional)' }), alias = h('input', { placeholder: '123@clients.example.com (optional)' });
+  const days = h('select', {}, [[1, 'last 24 hours'], [3, 'last 3 days'], [7, 'last 7 days'], [30, 'last 30 days']].map(([v, t]) => h('option', { value: v }, t)));
+  async function run() {
+    out.replaceChildren(h('p', { class: 'mut' }, 'Reading the Postfix log…'));
+    const p = new URLSearchParams({ days: days.value });
+    if (client.value.trim()) p.set('client', client.value.trim());
+    if (alias.value.trim()) p.set('alias', alias.value.trim());
+    const d = await api('GET', '/bounces?' + p);
+    const kids = [h('p', { class: 'mut' }, d.total + ' refused recipient(s) · ' + d.files_searched + ' log file(s) · ' + (d.took_ms / 1000).toFixed(1) + ' s')];
+    if (d.truncated) kids.push(h('div', { class: 'msg err' }, 'Result is partial (too many hits or time limit): narrow the period or filter by client.'));
+    if (d.total) {
+      const top = (title, list) => h('div', {}, h('b', {}, title), ...list.map(x => h('div', { class: 'mono' }, x.key + '  ×' + x.count)));
+      kids.push(h('div', { class: 'card row' }, top('Clients with most refusals', d.by_client), top('Status codes', d.by_dsn)));
+      kids.push(h('div', { class: 'card' }, h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'Client', 'Masked address', 'Real destination', 'Code', 'Relay answer', 'Queue id'].map(x => h('th', {}, x)))),
+        h('tbody', {}, d.items.map(i => h('tr', {}, h('td', {}, new Date(i.ts).toLocaleString()), h('td', {}, i.client || (i.kind === 'expired' ? '(see queue id)' : '-')), h('td', { class: 'mono' }, i.alias),
+          h('td', { class: 'mono' }, i.to), h('td', { class: 'mono' }, i.dsn), h('td', {}, i.reason), h('td', { class: 'mono' }, i.queue_id)))))));
+    } else kids.push(h('p', {}, 'No refused recipients in this period.'));
+    out.replaceChildren(...kids);
+  }
+  const lab = (t, el) => h('label', {}, t, el);
+  main.replaceChildren(box, h('div', { class: 'card' }, h('h2', {}, 'Bounces'),
+    h('p', { class: 'mut' }, 'Recipients the relay refused for good (no such mailbox, blocked, quota, unverified sender). The platform is never told: failure notices go to the envelope address only (setting ALIASBOX_BOUNCE_DELIVERY). A message that stayed in the queue until it expired is listed with its queue id: look it up in Log search.'),
+    h('div', { class: 'row' }, lab('Period', days), lab('Client', client), lab('Masked address', alias), h('button', { on: { click: guard(box, run) } }, 'Show'))), out);
+  await run();
 }
 
 // ---------- log search (ripgrep over the Postfix + AliasBox logs) ----------
