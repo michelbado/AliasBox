@@ -68,7 +68,7 @@ address, relay answer).
 
 **Observability**: dashboard counters, Health page, public `/healthz`, authenticated Prometheus `/metrics`, HTTP access log (section 8).
 
-**Security**: roles, bcrypt passwords with forced change, login throttling, `HttpOnly` + `SameSite=Strict` session cookies (12 h), CSRF
+**Security**: roles, bcrypt passwords with forced change, login throttling (8 failures per address or per username in 15 minutes block further attempts; addresses on the **trusted login list**, managed by a superadmin, are never blocked and never cause a block, but still need the right username and password), `HttpOnly` + `SameSite=Strict` session cookies (12 h), CSRF
 header, strict CSP, API keys stored hashed and shown once, real addresses encrypted at rest, hash-chained admin audit.
 
 ## 5. Roles and permissions
@@ -81,7 +81,7 @@ header, strict CSP, API keys stored hashed and shown once, real addresses encryp
 | queue: read / retry+cancel | x / x | x / x | x / | | |
 | activity feed, log search | x | x | x (masked, exact terms only) | | |
 | audit log, verify chain | x | | x | | |
-| users, sources, API keys | x | | | | |
+| users, sources, API keys, trusted login addresses | x | | | | |
 | stats (dashboard) | x | x | x | x | |
 | health detail | x | x | x | | x |
 | `/metrics` | x | | | | x |
@@ -164,7 +164,7 @@ All under `/api/v1`, `Authorization: Bearer abk_...` or the UI session cookie (s
 | Clients | `GET/POST /clients`, `POST /clients/bulk`, `GET/PATCH/DELETE /clients/{id}`, `GET/POST /clients/{id}/aliases`, `PATCH/DELETE /aliases/{id}` |
 | Logs | `GET /logs/search`, `GET /activity`, `GET /audit`, `GET /audit/verify` |
 | Queue | `GET /queue`, `POST /queue/{id}/retry`, `POST /queue/{id}/cancel` |
-| Admin | `/users`, `/sources`, `/apikeys` (superadmin) |
+| Admin | `/users`, `/sources`, `/apikeys`, `/trusted-logins` (superadmin) |
 | Status | `GET /stats`, `GET /health`; outside `/api/v1`: `GET /healthz`, `GET /metrics` |
 
 ## 11. Operations

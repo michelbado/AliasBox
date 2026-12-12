@@ -62,6 +62,11 @@ CREATE INDEX client_emails_idx ON client_emails(email_idx);
 CREATE INDEX clients_lref ON clients(lower(ref));
 CREATE INDEX clients_lname ON clients(lower(name));
 CREATE INDEX clients_disabled ON clients(disabled, id);
+`, `
+-- v3: addresses from which logins are never throttled (the right username and password are still required)
+CREATE TABLE trusted_logins(
+  id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, cidrs TEXT NOT NULL,
+  disabled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 `}
 
 func openDB(dir string) (*DB, error) {

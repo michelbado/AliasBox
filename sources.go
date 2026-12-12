@@ -15,8 +15,9 @@ type Source struct {
 }
 
 type Sources struct {
-	db *DB
-	p  atomic.Pointer[[]Source]
+	db    *DB
+	table string // "sources" (default) or "trusted_logins": same columns, same matching
+	p     atomic.Pointer[[]Source]
 }
 
 func parseCIDRs(s string) ([]*net.IPNet, error) {
@@ -43,7 +44,11 @@ func parseCIDRs(s string) ([]*net.IPNet, error) {
 }
 
 func (s *Sources) Reload() error {
-	rows, err := s.db.r.Query(`SELECT id,name,cidrs FROM sources WHERE disabled=0`)
+	table := "sources"
+	if s.table == "trusted_logins" { // never built from input: a fixed whitelist of two table names
+		table = s.table
+	}
+	rows, err := s.db.r.Query(`SELECT id,name,cidrs FROM ` + table + ` WHERE disabled=0`)
 	if err != nil {
 		return err
 	}

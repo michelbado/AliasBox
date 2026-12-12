@@ -22,7 +22,7 @@ var webFS embed.FS
 
 var rolePerms = map[string]map[string]bool{
 	"superadmin": {"clients:read": true, "clients:reveal": true, "clients:write": true, "queue:read": true, "queue:write": true,
-		"activity:read": true, "logs:search": true, "audit:read": true, "audit:verify": true, "users:manage": true, "sources:manage": true, "keys:manage": true, "stats:read": true, "health:read": true, "metrics:read": true},
+		"activity:read": true, "logs:search": true, "audit:read": true, "audit:verify": true, "users:manage": true, "sources:manage": true, "keys:manage": true, "stats:read": true, "health:read": true, "metrics:read": true, "trusted:manage": true},
 	"admin": {"clients:read": true, "clients:reveal": true, "clients:write": true, "queue:read": true, "queue:write": true,
 		"activity:read": true, "logs:search": true, "stats:read": true, "health:read": true},
 	"auditor":     {"clients:read": true, "queue:read": true, "activity:read": true, "logs:search": true, "audit:read": true, "audit:verify": true, "stats:read": true, "health:read": true},

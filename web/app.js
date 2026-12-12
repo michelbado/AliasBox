@@ -37,7 +37,7 @@ const guard = (box, fn) => async (...a) => { try { await fn(...a); } catch (e) {
 // ---------- shell ----------
 const NAV = [['dashboard', 'Dashboard', 'stats:read'], ['clients', 'Clients', 'clients:read'], ['logs', 'Log search', 'logs:search'],
   ['activity', 'Recent activity', 'activity:read'], ['queue', 'Queue', 'queue:read'], ['health', 'Health', 'health:read'], ['audit', 'Audit log', 'audit:read'], ['users', 'Users', 'users:manage'],
-  ['sources', 'Sources', 'sources:manage'], ['keys', 'API keys', 'keys:manage'], ['account', 'Account', '']];
+  ['sources', 'Sources', 'sources:manage'], ['trusted', 'Trusted logins', 'trusted:manage'], ['keys', 'API keys', 'keys:manage'], ['account', 'Account', '']];
 
 async function render() {
   if (!me) { try { const s = await api('GET', '/session'); me = s.authenticated ? s : null; } catch (_) { me = null; } }
@@ -49,7 +49,7 @@ async function render() {
   $app.replaceChildren(h('header', {}, h('span', { class: 'brand' }, 'AliasBox'), nav,
     h('span', { class: 'mut' }, me.username + ' · ' + me.role),
     h('button', { class: 'sec', on: { click: async () => { try { await api('POST', '/auth/logout'); } catch (_) {} me = null; render(); } } }, 'Sign out')), main);
-  const v = { dashboard, clients, logs: logSearch, activity: activityView, audit: () => auditView('audit'), queue, health: healthView, users, sources, keys, account: m => passwordView(false, m) }[view];
+  const v = { dashboard, clients, logs: logSearch, activity: activityView, audit: () => auditView('audit'), queue, health: healthView, users, sources, trusted: trustedView, keys, account: m => passwordView(false, m) }[view];
   try { await v(main); } catch (e) { main.replaceChildren(h('div', { class: 'msg err' }, e.message)); }
 }
 
@@ -318,6 +318,29 @@ async function sources(main) {
   main.replaceChildren(box, h('div', { class: 'card' }, h('h3', {}, 'Allowed senders (platforms that may submit mail to AliasBox, by IP address)'),
     h('div', { class: 'row' }, h('label', {}, 'Name', n), h('label', {}, 'Allowed IPs / CIDRs', c),
       h('button', { on: { click: guard(box, async () => { await api('POST', '/sources', { name: n.value, cidrs: c.value }); notice(box, 'Source added', true); n.value = c.value = ''; await load(); }) } }, 'Add'))), card);
+  await load();
+}
+
+// ---------- trusted login addresses (never throttled; still need the right username and password) ----------
+async function trustedView(main) {
+  const box = h('div'), card = h('div', { class: 'card' }), mine = h('p', { class: 'mut' });
+  const n = h('input'), c = h('input', { placeholder: '203.0.113.5, 10.0.0.0/24' });
+  async function load() {
+    const d = await api('GET', '/trusted-logins');
+    mine.textContent = 'Your address as AliasBox sees it: ' + d.your_ip;
+    if (!c.value) c.value = d.your_ip;
+    card.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Trusted IPs', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, d.items.map(x => h('tr', {},
+      h('td', {}, x.name), h('td', { class: 'mono' }, x.cidrs),
+      h('td', {}, h('span', { class: 'tag ' + (x.disabled ? 'bad' : 'ok') }, x.disabled ? 'disabled' : 'active')),
+      h('td', { class: 'acts' },
+        h('button', { class: 'sec', on: { click: guard(box, async () => { const v = prompt('Trusted IPs/CIDRs (comma separated)', x.cidrs); if (v !== null) { await api('PATCH', '/trusted-logins/' + x.id, { cidrs: v }); await load(); } }) } }, 'Edit IPs'),
+        h('button', { class: 'sec', on: { click: guard(box, async () => { await api('PATCH', '/trusted-logins/' + x.id, { disabled: !x.disabled }); await load(); }) } }, x.disabled ? 'Enable' : 'Disable'),
+        h('button', { class: 'danger', on: { click: guard(box, async () => { if (confirm('Delete ' + x.name + '?')) { await api('DELETE', '/trusted-logins/' + x.id); await load(); } }) } }, 'Delete')))))));
+  }
+  main.replaceChildren(box, h('div', { class: 'card' }, h('h3', {}, 'Trusted login addresses'),
+    h('p', { class: 'mut' }, 'Logins from these addresses are never locked out by the failed-login throttle, so nobody can keep you out by failing logins for your username. The right username and password are still required. Use your office or VPN addresses only.'), mine,
+    h('div', { class: 'row' }, h('label', {}, 'Name', n), h('label', {}, 'Trusted IPs / CIDRs', c),
+      h('button', { on: { click: guard(box, async () => { await api('POST', '/trusted-logins', { name: n.value, cidrs: c.value }); notice(box, 'Trusted address added', true); n.value = c.value = ''; await load(); }) } }, 'Add'))), card);
   await load();
 }
 

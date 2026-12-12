@@ -52,6 +52,10 @@ func (a *App) registerRoutes(m *http.ServeMux) {
 	m.HandleFunc("PATCH "+v+"/users/{id}", a.route("users:manage", a.patchUser))
 	m.HandleFunc("DELETE "+v+"/users/{id}", a.route("users:manage", a.deleteUser))
 
+	m.HandleFunc("GET "+v+"/trusted-logins", a.route("trusted:manage", a.listTrusted))
+	m.HandleFunc("POST "+v+"/trusted-logins", a.route("trusted:manage", a.createTrusted))
+	m.HandleFunc("PATCH "+v+"/trusted-logins/{id}", a.route("trusted:manage", a.patchTrusted))
+	m.HandleFunc("DELETE "+v+"/trusted-logins/{id}", a.route("trusted:manage", a.deleteTrusted))
 	m.HandleFunc("GET "+v+"/sources", a.route("sources:manage", a.listSources))
 	m.HandleFunc("POST "+v+"/sources", a.route("sources:manage", a.createSource))
 	m.HandleFunc("PATCH "+v+"/sources/{id}", a.route("sources:manage", a.patchSource))
@@ -89,7 +93,8 @@ func (a *App) login(w http.ResponseWriter, r *http.Request, _ *Principal) (any, 
 	in.Username = shortName(in.Username) // valid usernames are <= 64 bytes; never store or keep more of attacker text
 	ip := a.clientIP(r)
 	k1, k2 := "ip|"+ip, "u|"+strings.ToLower(in.Username)
-	if a.lg.blocked(k1) || a.lg.blocked(k2) {
+	trusted := a.isTrustedLogin(ip) // trusted addresses are never blocked and never cause a block (right credentials still required)
+	if !trusted && (a.lg.blocked(k1) || a.lg.blocked(k2)) {
 		a.auditUnauth(Event{Kind: "admin", Actor: in.Username, IP: ip, Action: "auth.login_blocked", Object: in.Username})
 		return nil, &apiErr{429, "too many failed attempts, try again later"}
 	}
@@ -101,8 +106,10 @@ func (a *App) login(w http.ResponseWriter, r *http.Request, _ *Principal) (any, 
 		bcrypt.CompareHashAndPassword(dummyHash, []byte(in.Password)) // equalise timing
 	}
 	if err != nil || disabled == 1 || bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil {
-		a.lg.fail(k1)
-		a.lg.fail(k2)
+		if !trusted {
+			a.lg.fail(k1)
+			a.lg.fail(k2)
+		}
 		metrics.loginFailed.Add(1)
 		a.auditUnauth(Event{Kind: "admin", Actor: in.Username, IP: ip, Action: "auth.login_failed", Object: in.Username})
 		return nil, &apiErr{401, "invalid credentials"}

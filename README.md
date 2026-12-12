@@ -57,7 +57,7 @@ Speed (4 cores, synthetic Postfix log of ~1 GB/day ≈ 1.3 M mails/day ≈ 54 k 
 * Auditors (and API keys with role `integration`) see masked addresses everywhere, including log search. Every reveal of a client's real addresses by an admin is audited.
 * **Administrative audit log** (SQLite, append-only hash chain; failed/blocked logins are capped per address and overall, with one summary row for what was suppressed, so an attacker cannot grow it; `GET /api/v1/audit/verify` pinpoints tampering): logins, failed logins, every change, denied requests, searches, reveals. Mail traffic is *not* in SQLite — it is in the searchable log files.
 * Not an open relay: only configured source IPs, only for configured domains; nothing else is relayed.
-* UI/API: bcrypt passwords, forced change at first login, login throttling, sessions in `HttpOnly; SameSite=Strict` cookies, CSRF header, strict CSP, last-superadmin protection, API keys stored hashed and shown once.
+* UI/API: bcrypt passwords, forced change at first login, login throttling (with a superadmin-managed list of trusted addresses that are never locked out, so nobody can lock the admin out by failing logins), sessions in `HttpOnly; SameSite=Strict` cookies, CSRF header, strict CSP, last-superadmin protection, API keys stored hashed and shown once.
 * Roles: `superadmin` (everything) · `admin` (clients, queue, activity, log search, reveal) · `auditor` (read-only, masked, audit log) · `integration` (API-key role: manage clients, no reveal) · `monitor` (API-key role: `/metrics` and health only).
 
 ## Install / upgrade (Debian/Ubuntu)

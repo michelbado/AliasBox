@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -26,11 +27,13 @@ type App struct {
 	act   *ActLog
 	acc   *AccessLog
 
-	authAudit auditLimiter // caps audit rows caused by unauthenticated login failures
-	hc        healthCache
-	healthTTL time.Duration // 0 = no caching (tests)
-	cnt       *Counters
-	lg        *loginLimiter
+	trusted     *Sources // addresses exempt from the login throttle
+	trustedOnce sync.Once
+	authAudit   auditLimiter // caps audit rows caused by unauthenticated login failures
+	hc          healthCache
+	healthTTL   time.Duration // 0 = no caching (tests)
+	cnt         *Counters
+	lg          *loginLimiter
 }
 
 func main() {
@@ -133,6 +136,7 @@ func main() {
 		for ctx.Err() == nil {
 			time.Sleep(30 * time.Second)
 			a.src.Reload()
+			a.trustedSet().Reload()
 		}
 	}()
 	au.Log(Event{Kind: "admin", Actor: "system", IP: "-", Action: "system.start", Object: "aliasbox", Detail: map[string]any{"version": version}})
