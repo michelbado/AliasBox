@@ -199,3 +199,106 @@ func TestLogSearchBenchmark(t *testing.T) {
 		t.Logf("term %-26q %d files, %d tx, truncated=%v, back to %s: %.1fs", w, res.Files, len(res.Transactions), res.Truncated, res.SearchedBackTo, time.Since(st).Seconds())
 	}
 }
+
+func TestTokenContainsMatchesWholeTokensOnly(t *testing.T) {
+	cases := []struct {
+		line, term string
+		want       bool
+	}{
+		{"to=<real1@email.local>, orig_to=<m@x>", "real1@email.local", true},
+		{"to=<notreal1@email.local>", "real1@email.local", false}, // longer local part
+		{"to=<real1@email.local.au>", "real1@email.local", false}, // longer domain
+		{"to=<x.real1@email.local>", "real1@email.local", false},  // dotted local part
+		{"said: 550 <REAL1@Email.Local>: gone.", "real1@email.local", true},
+		{"rejected real1@email.local.", "real1@email.local", true}, // sentence-ending dot
+		{"client=host[203.0.113.5]", "203.0.113.5", true},
+		{"client=host[1203.0.113.55]", "203.0.113.5", false},
+		{"nothing here", "real1@email.local", false},
+		{"first notreal1@email.local then real1@email.local", "real1@email.local", true}, // later occurrence counts
+	}
+	for _, c := range cases {
+		if got := tokenContains(c.line, c.term); got != c.want {
+			t.Errorf("tokenContains(%q, %q) = %v, want %v", c.line, c.term, got, c.want)
+		}
+	}
+}
+
+func TestLogSearchRolesWithoutRevealNeedExactTerms(t *testing.T) {
+	a := newTestApp(t)
+	logFixture(t, a)
+	a.addUser(t, "aud", "auditor", pw1)
+	a.addUser(t, "boss", "admin", pw1)
+	aud := a.newHTTP(t)
+	aud.login("aud", pw1)
+	for _, q := range []string{"real", "real1", "ghost", "email.local"} {
+		if code, _ := aud.do("GET", "/api/v1/logs/search?q="+q, nil); code != 400 {
+			t.Errorf("auditor partial term %q must be refused (400), got %d", q, code)
+		}
+	}
+	for _, q := range []string{"real1@email.local", "198.51.100.77", "AAAAAAAAAA1", "123@clients.example.test"} {
+		if code, _ := aud.do("GET", "/api/v1/logs/search?q="+q, nil); code != 200 {
+			t.Errorf("auditor exact term %q must work, got %d", q, code)
+		}
+	}
+	adm := a.newHTTP(t)
+	adm.login("boss", pw1)
+	if code, _ := adm.do("GET", "/api/v1/logs/search?q=real", nil); code != 200 {
+		t.Errorf("a role that may reveal addresses can use partial terms, got %d", code)
+	}
+}
+
+func TestLogSearchWithoutRevealIgnoresLongerAddressesContainingTheTerm(t *testing.T) {
+	a := newTestApp(t)
+	now := time.Now()
+	os.WriteFile(a.cfg.MailLog, []byte(strings.Join([]string{
+		plog(now.Add(-time.Hour), "CCCCCCCCCC3", "to=<notreal1@email.local>, orig_to=<5@clients.example.test>, relay=r[1.1.1.1]:587, status=sent (250 OK)"),
+		plog(now.Add(-time.Hour), "DDDDDDDDDD4", "to=<real1@email.local>, orig_to=<6@clients.example.test>, relay=r[1.1.1.1]:587, status=sent (250 OK)"),
+	}, "\n")+"\n"), 0o640)
+	res, err := a.searchLogs(context.Background(), "real1@email.local", now.AddDate(0, 0, -1), now, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Transactions) != 1 || res.Transactions[0].QueueID != "DDDDDDDDDD4" {
+		t.Errorf("only the exact address may match for a role without reveal: %+v", res.Transactions)
+	}
+	rev, _ := a.searchLogs(context.Background(), "real1@email.local", now.AddDate(0, 0, -1), now, true)
+	if len(rev.Transactions) != 2 {
+		t.Errorf("a role with reveal keeps substring search: %d", len(rev.Transactions))
+	}
+}
+
+func TestMaskLineCoversTheWholeLocalPartCharacterSet(t *testing.T) {
+	a := newTestApp(t)
+	for _, e := range []string{"o'brien@example.org", "a+b=c@example.org", "x!y#z@example.org", "first.last@example.org"} {
+		got := a.maskLine("to=<" + e + ">")
+		if strings.Contains(got, e[1:strings.Index(e, "@")]) || !strings.Contains(got, "***@example.org") {
+			t.Errorf("%s not fully masked: %s", e, got)
+		}
+	}
+}
+
+func TestQueueViewHidesRealAddressesFromRolesWithoutReveal(t *testing.T) {
+	a := newTestApp(t)
+	e := qEntry{QueueID: "QUEUEID0001", Sender: "bounce@example.test", Recipients: []qRecipient{{Address: "real1@email.local", DelayReason: "host mx said: 450 <real1@email.local> try later"}}}
+	// filter: cannot probe real addresses, can still use queue id, sender and the masked text
+	for _, q := range []string{"real1", "real1@email.local", "email.local>"} {
+		if queueEntryMatches(e, q, false) {
+			t.Errorf("filter %q matched a real address for a role without reveal", q)
+		}
+	}
+	for _, q := range []string{"queueid0001", "bounce@", "r***@email.local"} {
+		if !queueEntryMatches(e, q, false) {
+			t.Errorf("filter %q should still work without reveal", q)
+		}
+	}
+	if !queueEntryMatches(e, "real1", true) {
+		t.Error("a role with reveal can filter by real address")
+	}
+	masked := a.queueRecipients(e, false)
+	if strings.Contains(masked[0]["address"]+masked[0]["reason"], "real1") {
+		t.Errorf("queue view leaked the real address (address or delay reason): %v", masked)
+	}
+	if full := a.queueRecipients(e, true); !strings.Contains(full[0]["reason"], "real1@email.local") {
+		t.Errorf("role with reveal sees the original text: %v", full)
+	}
+}

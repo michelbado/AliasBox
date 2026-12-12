@@ -131,24 +131,10 @@ func (a *App) listQueue(w http.ResponseWriter, r *http.Request, p *Principal) (a
 		if which != "" && e.QueueName != which {
 			return true
 		}
-		if q != "" {
-			hit := strings.Contains(strings.ToLower(e.QueueID+" "+e.Sender), q)
-			for _, rc := range e.Recipients {
-				hit = hit || strings.Contains(strings.ToLower(rc.Address), q)
-			}
-			if !hit {
-				return true
-			}
+		if q != "" && !queueEntryMatches(e, q, reveal) {
+			return true
 		}
-		rcpts := []map[string]string{}
-		for _, rc := range e.Recipients {
-			ad := rc.Address
-			if !reveal {
-				ad = maskEmail(ad)
-			}
-			rcpts = append(rcpts, map[string]string{"address": ad, "reason": rc.DelayReason})
-		}
-		items = append(items, map[string]any{"queue_id": e.QueueID, "queue": e.QueueName, "arrival": e.ArrivalTime, "size": e.MessageSize, "sender": e.Sender, "recipients": rcpts})
+		items = append(items, map[string]any{"queue_id": e.QueueID, "queue": e.QueueName, "arrival": e.ArrivalTime, "size": e.MessageSize, "sender": e.Sender, "recipients": a.queueRecipients(e, reveal)})
 		return len(items) < limit
 	})
 	if err != nil {
@@ -156,6 +142,39 @@ func (a *App) listQueue(w http.ResponseWriter, r *http.Request, p *Principal) (a
 	}
 	counts, _ := a.queueCounts()
 	return map[string]any{"items": items, "counts": counts, "scanned": scanned}, nil
+}
+
+// queueEntryMatches implements the queue filter. Roles without clients:reveal may only match the queue id, the
+// sender or the MASKED recipient text: matching the real address (even as a substring) would let them probe
+// which real addresses are queued, one letter at a time.
+func queueEntryMatches(e qEntry, q string, reveal bool) bool {
+	if strings.Contains(strings.ToLower(e.QueueID+" "+e.Sender), q) {
+		return true
+	}
+	for _, rc := range e.Recipients {
+		ad := rc.Address
+		if !reveal {
+			ad = maskEmail(ad)
+		}
+		if strings.Contains(strings.ToLower(ad), q) {
+			return true
+		}
+	}
+	return false
+}
+
+// queueRecipients returns the recipients of a queue entry; without reveal both the address and the delay
+// reason (which Postfix fills with the remote server's text, often quoting the address) are masked.
+func (a *App) queueRecipients(e qEntry, reveal bool) []map[string]string {
+	out := []map[string]string{}
+	for _, rc := range e.Recipients {
+		ad, reason := rc.Address, rc.DelayReason
+		if !reveal {
+			ad, reason = maskEmail(ad), a.maskLine(reason)
+		}
+		out = append(out, map[string]string{"address": ad, "reason": reason})
+	}
+	return out
 }
 
 func (a *App) queueCancel(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {

@@ -211,6 +211,7 @@ async function logSearch(main) {
   q.addEventListener('keydown', ev => { if (ev.key === 'Enter') go(); });
   main.replaceChildren(box, h('div', { class: 'card' }, h('h2', {}, 'Log search'),
     h('p', { class: 'mut' }, 'Finds every trace of an address, IP or sender in the Postfix and AliasBox logs for the chosen days (UTC dates), then shows the full story of each message. Searches are recorded in the audit log.'),
+    !can('clients:reveal') && h('p', { class: 'mut' }, 'Your role can search by a complete e-mail address, an IP address or a queue id (no partial text); addresses in the results are masked.'),
     h('div', { class: 'row' }, h('label', {}, 'Search for', q), h('label', {}, 'From', from), h('label', {}, 'To', to), h('button', { on: { click: go } }, 'Search')),
     h('div', { class: 'acts' }, quick('Today', 0), quick('7 days', 7), quick('30 days', 30), quick('60 days', 60))), out);
 }

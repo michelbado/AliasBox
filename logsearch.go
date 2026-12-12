@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -225,7 +226,9 @@ var (
 	reOrig   = regexp.MustCompile(`orig_to=<([^>]*)>`)
 	reRelay  = regexp.MustCompile(`relay=([^,]+)`)
 	reStatus = regexp.MustCompile(`status=(\w+) \((.*)\)\s*$`)
-	reEmail  = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+`)
+	// local part: the full RFC 5322 "atext" set, so unusual characters (o'brien, a+b, x=y) can never be left unmasked
+	reEmail     = regexp.MustCompile("[A-Za-z0-9!#$%&'*+/=?^_`{|}~.\\-]+@[A-Za-z0-9.\\-]+")
+	reFullEmail = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+/=?^_`{|}~.\\-]+@[A-Za-z0-9.\\-]+$")
 )
 
 // maskLine hides real destination addresses for roles that may not see them. Our own masking domains and
@@ -252,6 +255,42 @@ func (a *App) maskLine(s string) string {
 	b.WriteString(s[last:])
 	return b.String()
 }
+
+// atext: characters that can be part of an address token; a match must not touch another of them.
+func isTokenChar(c byte) bool {
+	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.IndexByte("!#$%&'*+/=?^_`{|}~.-@", c) >= 0
+}
+
+// tokenContains reports whether term occurs in line as a WHOLE token (case-insensitive): "real1@x.local" must not
+// match inside "notreal1@x.local" or "real1@x.local.au". Used for roles that may not see real addresses.
+func tokenContains(line, term string) bool {
+	l, t := strings.ToLower(line), strings.ToLower(term)
+	for from := 0; ; {
+		i := strings.Index(l[from:], t)
+		if i < 0 {
+			return false
+		}
+		i += from
+		end := i + len(t)
+		before := i == 0 || !isTokenChar(l[i-1])
+		after := end >= len(l) || !isTokenChar(l[end])
+		if !after && l[end] == '.' && (end+1 >= len(l) || !isTokenChar(l[end+1]) || l[end+1] == '.') { // sentence-ending dot
+			after = true
+		}
+		if before && after {
+			return true
+		}
+		from = i + 1
+	}
+}
+
+// exactSearchTerm: what roles without clients:reveal may search for - a complete address, an IP or a queue id.
+// A substring search would let them probe real addresses ("ja", "jan", ...) through the hit counts.
+func exactSearchTerm(q string) bool {
+	return reFullEmail.MatchString(q) || net.ParseIP(q) != nil || qidTermRe.MatchString(q)
+}
+
+var qidTermRe = regexp.MustCompile(`^[0-9A-Za-z]{8,20}$`)
 
 const (
 	searchMaxTx    = 200
@@ -311,6 +350,9 @@ func (a *App) searchLogs(ctx context.Context, term string, from, to time.Time, r
 			return
 		}
 		err := a.grepLines(ctx, f.Path, []string{term}, searchMaxLines, func(line string) bool {
+			if !reveal && !tokenContains(line, term) {
+				return true
+			}
 			ts, ok := lineTS(line)
 			if ok && (ts.Before(from) || ts.After(to)) {
 				return true
@@ -501,6 +543,9 @@ func (a *App) logSearch(w http.ResponseWriter, r *http.Request, p *Principal) (a
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	if len(q) < 3 || len(q) > 200 || strings.ContainsAny(q, "\x00\r\n") {
 		return nil, bad("search term must be 3-200 characters (an address, IP, alias or queue id)")
+	}
+	if !p.can("clients:reveal") && !exactSearchTerm(q) {
+		return nil, bad("your role can search by a complete e-mail address, an IP address or a queue id (no partial text)")
 	}
 	now := time.Now().UTC()
 	from, to := now.AddDate(0, 0, -7), now
