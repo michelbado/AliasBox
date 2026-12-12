@@ -3,7 +3,7 @@
 Credentials come from secrets/smtp2go.env (gitignored): SMTP2GO_HOST, SMTP2GO_PORT, SMTP2GO_USER, SMTP2GO_PASS.
 Only generic sample addresses are used. Use a SANDBOX relay account (it accepts mail but delivers nothing).
 Run as root:  python3 tools/pftest/smtp2go.py [count]      (count = messages to send, default 1)
-Env overrides: TEST_FROM (From header of the test mail, default = the SMTP user; its domain must be verified at the relay), ALIASBOX_ENVELOPE_FROM (default = the SMTP user), ALIASBOX_RELAY_TLS (verify|encrypt, default verify), RCPT_REAL (destination)."""
+Env overrides: MASK_DOMAIN (default notify.maskdomain.local), MASK_ALIAS (local part of the masked address, default mask1), SHOW=1 (hold the message in the Postfix queue first, print the exact message and envelope, then release it), TEST_FROM (From header of the test mail, default = the SMTP user; its domain must be verified at the relay), ALIASBOX_ENVELOPE_FROM (default = the SMTP user), ALIASBOX_RELAY_TLS (verify|encrypt, default verify), RCPT_REAL (destination)."""
 import json, os, re, shutil, signal, smtplib, subprocess, sys, time, urllib.request, urllib.error, http.cookiejar
 
 ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -26,7 +26,11 @@ except FileNotFoundError:
 REAL = os.environ.get("RCPT_REAL", "real1@email.local")
 # SMTP2GO checks the domain of the From HEADER (not the envelope sender): it must be a verified sender at the relay.
 FROM = os.environ.get("TEST_FROM", creds["SMTP2GO_USER"])
-env = dict(os.environ, ALIASBOX_DOMAINS="notify.maskdomain.local", ALIASBOX_HOSTNAME="mx.test.local",
+MASK_DOMAIN = os.environ.get("MASK_DOMAIN", "notify.maskdomain.local")
+MASK_ALIAS = os.environ.get("MASK_ALIAS", "mask1")
+MASK = f"{MASK_ALIAS}@{MASK_DOMAIN}"
+SHOW = os.environ.get("SHOW") == "1"
+env = dict(os.environ, ALIASBOX_DOMAINS=os.environ.get("MASK_DOMAIN", "notify.maskdomain.local"), ALIASBOX_HOSTNAME="mx.test.local",
            ALIASBOX_ENVELOPE_FROM=os.environ.get("ALIASBOX_ENVELOPE_FROM", creds["SMTP2GO_USER"]),
            ALIASBOX_RELAY_HOST=f'{creds["SMTP2GO_HOST"]}:{creds["SMTP2GO_PORT"]}', ALIASBOX_RELAY_USER=creds["SMTP2GO_USER"], ALIASBOX_RELAY_PASS=creds["SMTP2GO_PASS"],
            ALIASBOX_RELAY_TLS=os.environ.get("ALIASBOX_RELAY_TLS", "verify"),
@@ -61,14 +65,23 @@ try:
     check("admin login", api("POST", "/auth/login", {"username": "admin", "password": pw0})[0] == 200)
     api("POST", "/me/password", {"current": pw0, "new": PW})
     check("source 127.0.0.1 added", api("POST", "/sources", {"name": "test-platform", "cidrs": "127.0.0.1"})[0] == 200)
-    check("client with one mask and one destination", api("POST", "/clients", {"ref": "123", "name": "T", "emails": [REAL], "aliases": ["mask1"]})[0] == 200)
+    check("client with one mask and one destination", api("POST", "/clients", {"ref": "123", "name": "T", "emails": [REAL], "aliases": [MASK_ALIAS]})[0] == 200)
     time.sleep(0.5)
-    t0 = time.time(); sent = 0
+    if SHOW: sh("postconf", "-c", f"{P}/etc", "-e", "defer_transports=smtp"); sh("postfix", "-c", f"{P}/etc", "reload"); time.sleep(1)
+    t0 = time.time(); sent = 0; stamp = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
     for i in range(N):
         s = smtplib.SMTP("127.0.0.1", SMTP, timeout=20)
-        s.sendmail(FROM, ["mask1@notify.maskdomain.local"],
-                   f"From: {FROM}\r\nTo: mask1@notify.maskdomain.local\r\nSubject: AliasBox relay test {i}\r\nMessage-ID: <relaytest-{i}-{time.time()}@t.example>\r\n\r\nbody\r\n")
+        s.sendmail(FROM, [MASK],
+                   f"From: {FROM}\r\nTo: {MASK}\r\nSubject: AliasBox relay test {i} ({stamp})\r\nMessage-ID: <relaytest-{i}-{int(time.time())}@{FROM.split('@')[1]}>\r\n\r\n"
+                   f"Hello,\r\n\r\nThis is test message {i} sent through AliasBox at {stamp}.\r\n"
+                   f"The platform addressed it to the masked address {MASK}; AliasBox resolved that to the client's real address and handed it to the relay.\r\n")
         s.quit(); sent += 1
+    if SHOW:
+        time.sleep(2)
+        ids = re.findall(r"^([0-9A-F]{8,}) ", sh("postqueue", "-c", f"{P}/etc", "-p").stdout, re.M)
+        print("\n--- held in the Postfix queue (exactly what will be relayed) ---")
+        for qid in ids[:N]: print(sh("postcat", "-c", f"{P}/etc", "-q", qid).stdout.strip()[:1800])
+        sh("postconf", "-c", f"{P}/etc", "-e", "defer_transports="); sh("postfix", "-c", f"{P}/etc", "reload"); sh("postqueue", "-c", f"{P}/etc", "-f")
     check(f"{sent} message(s) accepted by Postfix (250)", sent == N)
     log = lambda: open(f"{P}/log/mail.log").read() if os.path.exists(f"{P}/log/mail.log") else ""
     def outcome():
