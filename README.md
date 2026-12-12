@@ -94,6 +94,7 @@ users, sources (allowed sender IPs), apikeys: GET/POST/PATCH/DELETE (superadmin)
 go test ./...                     # unit + API + log search + 200k-row scale test (ALIASBOX_SCALE=1000000 for the full size)
 sudo python3 tools/pftest/e2e.py  # real Postfix (private instance) + AliasBox + fake relay: fan-out, rejects, disabled, log search, queue cancel, 3000-message load
 sudo python3 tools/pftest/ui.py   # Chromium (Playwright) walks the admin UI, checks masking, CSP and console errors
+sudo python3 tools/pftest/load.py # throughput on this host: how many mails/s run with no failed, lost, deferred or hiccuping mail (see docs/GUIDE.md "Capacity")
 ```
 The harness runs a private Postfix instance under `/var/tmp` on non-standard ports; it does not touch `/etc/postfix` or port 25.
 

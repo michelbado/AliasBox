@@ -7,11 +7,16 @@ import (
 	"log"
 	"os"
 	"sync/atomic"
+	"time"
 
 	"github.com/emersion/go-smtp"
 )
 
-type be struct{ n *atomic.Int64 }
+type be struct {
+	n     *atomic.Int64
+	delay time.Duration // FAKERELAY_DELAY: how long the "relay" takes to accept a message (emulates a real relay's latency)
+	quiet bool          // FAKERELAY_QUIET=1: no line per message, only "COUNT n" once a second (for load tests)
+}
 type sess struct {
 	be   *be
 	from string
@@ -31,8 +36,13 @@ func (s *sess) Rcpt(t string, _ *smtp.RcptOptions) error {
 }
 func (s *sess) Data(r io.Reader) error {
 	b, _ := io.ReadAll(r)
+	if s.be.delay > 0 {
+		time.Sleep(s.be.delay)
+	}
 	n := s.be.n.Add(1)
-	fmt.Printf("RELAY #%d from=%s to=%v bytes=%d\n", n, s.from, s.to, len(b))
+	if !s.be.quiet {
+		fmt.Printf("RELAY #%d from=%s to=%v bytes=%d\n", n, s.from, s.to, len(b))
+	}
 	return nil
 }
 
@@ -41,7 +51,18 @@ func main() {
 	if len(os.Args) > 1 {
 		addr = os.Args[1]
 	}
-	s := smtp.NewServer(&be{n: &atomic.Int64{}})
+	b := &be{n: &atomic.Int64{}, quiet: os.Getenv("FAKERELAY_QUIET") == "1"}
+	if d, err := time.ParseDuration(os.Getenv("FAKERELAY_DELAY")); err == nil {
+		b.delay = d
+	}
+	if b.quiet {
+		go func() {
+			for range time.Tick(time.Second) {
+				fmt.Printf("COUNT %d\n", b.n.Load())
+			}
+		}()
+	}
+	s := smtp.NewServer(b)
 	s.Addr, s.Domain, s.AllowInsecureAuth, s.MaxMessageBytes = addr, "fakerelay", true, 30<<20
 	log.Println("fakerelay on", addr)
 	log.Fatal(s.ListenAndServe())

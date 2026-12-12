@@ -267,6 +267,24 @@ AliasBox talks to any provider that accepts authenticated SMTP submission; nothi
 | Bounces | Undeliverable-mail notices (DSNs) come back to `ALIASBOX_ENVELOPE_FROM`; make sure that mailbox exists (B-024). Provider webhooks are not used. |
 | Try it | Put the credentials in `secrets/relay.env` (gitignored; keys `RELAY_HOST`, `RELAY_PORT`, `RELAY_USER`, `RELAY_PASS`) and run `sudo python3 tools/pftest/relay.py` to send one message through your provider and see its answer. Use a sandbox or test account if your provider has one. |
 
+### Capacity (measured, and how to tune)
+
+`tools/pftest/load.py` drives the real stack (Postfix, AliasBox, a local relay sink) with `tools/loadgen`. Measured on a **4-core, 3.8 GB VM where the load generator, Postfix, AliasBox and the sink all share the host** (so a dedicated server does better), 1,000 clients, 1.5 KB mails, instant relay, no TLS:
+
+| Test | Result |
+|---|---|
+| Target: 300,000/hour = 84 mails/s | clean: p50 7 ms, p99 15 ms, 32% CPU of the host |
+| Highest clean fixed rate | about 500 mails/s (1.8 million/hour): p99 77 ms, nothing failed, lost or deferred |
+| 5-minute soak at 450 mails/s | 135,001 mails: 0 failed, 0 lost, 0 deferred, p99 62 ms, p99.9 85 ms, one 1 s outlier; AliasBox memory 37 to 46 MB, no dropped log lines, queue peak 323, drained in under a second |
+| One new connection for every mail (40 senders, flat out) | about 550 mails/s, 0 failures |
+| Flat out (closed loop, 20 to 40 senders) | 510 to 560 mails/s; beyond about 500/s Postfix pushes back (its `in_flow_delay` makes senders wait about a second), so latency steps to about 1 s, but nothing fails or is lost |
+
+AliasBox itself is not the bottleneck: it uses about 14% of the host (about half a core) at 450 mails/s, an alias lookup takes about 0.3 ms and a policy decision about 0.3 ms; the rest is Postfix and the host.
+
+**The relay is usually the limit.** Postfix delivers to the relay over at most `ALIASBOX_RELAY_CONCURRENCY` connections (default 20). Mails per second = connections / seconds the relay takes per mail. With a relay that needs 0.4 s per mail, 20 connections give at most 50 mails/s (180,000/hour), below the 300,000/hour target: the queue grows during a burst (in the test, 1,000 queued after 10 s at 150 mails/s, and 22 s to drain). With 60 connections the same burst drained in 2 s. Rule of thumb: `connections >= target mails per second x relay seconds per mail`, and check what your relay allows (`ALIASBOX_RELAY_RATE_DELAY` limits the rate if it throttles you). The queue absorbs bursts: nothing is lost while it drains.
+
+Not covered by these numbers: a real relay, TLS on inbound or to the relay (costs CPU), large attachments, many recipients per mail, millions of clients (1 million was measured separately for lookups: 0.25 ms), and runs of many hours.
+
 ## 11. Operations
 
 * **Install / upgrade**: `sudo ./deploy/install.sh` (re-running it is the upgrade; migrations run at start; snapshot if `sqlite3` exists).
