@@ -20,5 +20,5 @@ Priority: P1 = before production use, P2 = soon after, P3 = nice to have.
 | B-006 | P3 | Retention for the admin audit log | Admin audit stays in SQLite (small). Define archive/legal-hold policy; chain must survive archiving (anchor hash). Mail logs: `ALIASBOX_RETAIN_DAYS`. |
 | B-011 | P3 | Optional direct delivery with DKIM/SPF/DMARC | Per-domain DKIM keys, only if sending without the relay. |
 | B-015 | P3 | Pin Go version in `go.mod` | go.mod says `go 1.26.0` because the toolchain was auto-downloaded; decide the minimum supported version. |
-| B-016 | P3 | UI polish | CSV export of search results, alias paging inside the client dialog, bulk import page, queue filters by client, show Postfix/AliasBox health. |
+| B-016 | P3 | UI polish | CSV export of search results, alias paging inside the client dialog, bulk import page, queue filters by client. |
 | B-017 | P3 | Optional message subject / hash in the logs | Currently never logged (Postfix does not log subjects either); maybe a configurable salted hash for correlation. |

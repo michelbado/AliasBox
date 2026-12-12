@@ -36,7 +36,7 @@ const guard = (box, fn) => async (...a) => { try { await fn(...a); } catch (e) {
 
 // ---------- shell ----------
 const NAV = [['dashboard', 'Dashboard', 'stats:read'], ['clients', 'Clients', 'clients:read'], ['logs', 'Log search', 'logs:search'],
-  ['activity', 'Recent activity', 'activity:read'], ['queue', 'Queue', 'queue:read'], ['audit', 'Audit log', 'audit:read'], ['users', 'Users', 'users:manage'],
+  ['activity', 'Recent activity', 'activity:read'], ['queue', 'Queue', 'queue:read'], ['health', 'Health', 'health:read'], ['audit', 'Audit log', 'audit:read'], ['users', 'Users', 'users:manage'],
   ['sources', 'Sources', 'sources:manage'], ['keys', 'API keys', 'keys:manage'], ['account', 'Account', '']];
 
 async function render() {
@@ -49,7 +49,7 @@ async function render() {
   $app.replaceChildren(h('header', {}, h('span', { class: 'brand' }, 'AliasBox'), nav,
     h('span', { class: 'mut' }, me.username + ' · ' + me.role),
     h('button', { class: 'sec', on: { click: async () => { try { await api('POST', '/auth/logout'); } catch (_) {} me = null; render(); } } }, 'Sign out')), main);
-  const v = { dashboard, clients, logs: logSearch, activity: activityView, audit: () => auditView('audit'), queue, users, sources, keys, account: m => passwordView(false, m) }[view];
+  const v = { dashboard, clients, logs: logSearch, activity: activityView, audit: () => auditView('audit'), queue, health: healthView, users, sources, keys, account: m => passwordView(false, m) }[view];
   try { await v(main); } catch (e) { main.replaceChildren(h('div', { class: 'msg err' }, e.message)); }
 }
 
@@ -240,6 +240,25 @@ async function auditView(kind) {
     h('div', { class: 'row' }, lab('Actor', f.actor), lab('Action', f.action), lab('Object', f.object), lab('Contains', f.q), h('button', { on: { click: guard(box, () => load(true)) } }, 'Search'), verify)),
     h('div', { class: 'card' }, h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'IP', 'Actor', 'Action', 'Object', 'Detail'].map(x => h('th', {}, x)))), body), h('p'), more));
   await load(true);
+}
+
+// ---------- health ----------
+const HEALTH_NAMES = { api: 'AliasBox API', database: 'Database', socketmap: 'Alias lookup (Postfix socketmap)', policy: 'Sender policy (Postfix policy)', postfix_smtp: 'Postfix SMTP port',
+  postfix_queue: 'Postfix queue', relay: 'Relay delivery (last hour)', disk_data: 'Disk free: data directory', disk_log: 'Disk free: log directory', logs: 'Logs', process: 'AliasBox process' };
+async function healthView(main) {
+  const box = h('div'), body = h('tbody'), head = h('p'), when = h('p', { class: 'mut' });
+  const tag = s => h('span', { class: 'tag ' + (s === 'ok' ? 'ok' : s === 'warn' ? 'warn' : 'bad') }, s === 'ok' ? 'OK' : s === 'warn' ? 'WARNING' : 'CRITICAL');
+  async function load() {
+    const d = await api('GET', '/health');
+    head.replaceChildren(tag(d.status), ' ', d.status === 'ok' ? 'All components are healthy.' : d.status === 'warn' ? 'Something needs attention.' : 'A component is down or critical.');
+    when.textContent = 'Checked ' + fmtS(d.checked_at) + ' · version ' + d.version + ' · up ' + Math.floor(d.uptime_seconds / 60).toLocaleString() + ' min · refreshes every 15 s';
+    body.replaceChildren(d.components.map(c => h('tr', {}, h('td', {}, HEALTH_NAMES[c.name] || c.name), h('td', {}, tag(c.status)), h('td', {}, c.detail))));
+  }
+  const again = guard(box, load);
+  main.replaceChildren(box, h('div', { class: 'card' }, h('div', { class: 'row' }, h('h3', {}, 'System health'), h('button', { class: 'sec', on: { click: again } }, 'Check now')), head, when,
+    h('table', {}, h('thead', {}, h('tr', {}, ['Component', 'Status', 'Detail'].map(x => h('th', {}, x)))), body)));
+  await load();
+  (function tick() { setTimeout(() => { if (document.body.contains(body)) { again(); tick(); } }, 15000); })();
 }
 
 // ---------- queue (Postfix) ----------

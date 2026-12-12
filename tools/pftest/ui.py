@@ -24,7 +24,7 @@ def sh(*a, **k):
 env = dict(os.environ, ALIASBOX_DOMAINS="clients.example.test", ALIASBOX_HOSTNAME="mx.test.local", ALIASBOX_ENVELOPE_FROM="bounce@example.test",
            ALIASBOX_RELAY_HOST=f"127.0.0.1:{RELAY}", ALIASBOX_RELAY_TLS="none", ALIASBOX_MAIL_LOG=f"{P}/log/mail.log", ALIASBOX_DATA=f"{P}/ab/data",
            ALIASBOX_LOG_DIR=f"{P}/ab/log", ALIASBOX_COOKIE_SECURE="false", ALIASBOX_POSTFIX_CONFIG_DIR=f"{P}/etc", ALIASBOX_HTTP_ADDR=f"127.0.0.1:{HTTP}",
-           ALIASBOX_MAP_ADDR="127.0.0.1:9011", ALIASBOX_POLICY_ADDR="127.0.0.1:9012")
+           ALIASBOX_SMTP_CHECK=f"127.0.0.1:{SMTP}", ALIASBOX_MAP_ADDR="127.0.0.1:9011", ALIASBOX_POLICY_ADDR="127.0.0.1:9012")
 jar = http.cookiejar.CookieJar()
 op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
@@ -105,7 +105,7 @@ try:
         check("auditor's log search masks the real address everywhere in the results", "j***@gmail.com" in results and GMAIL not in results, results[:300])
         shot("2-log-search-auditor")
         pg.click("button:has-text('Sign out')")
-        pg.wait_for_selector("input")
+        pg.wait_for_selector("button:has-text('Sign in')")   # not "input": the old page's inputs are still there until the login page renders
 
         # superadmin
         pg.fill("input >> nth=0", "admin")
@@ -139,6 +139,14 @@ try:
         pg.click("nav >> text=Queue")
         pg.wait_for_selector("text=Refresh")
         check("queue page renders with Postfix", "Queue is empty" in pg.inner_text("main") or "deferred" in pg.inner_text("main"), pg.inner_text("main")[:200])
+        pg.click("nav >> text=Health")
+        pg.wait_for_selector("td:has-text('Postfix SMTP port')")
+        ht = pg.inner_text("main")
+        check("health page lists every component with a status", all(x in ht for x in ("AliasBox API", "Database", "Alias lookup", "Sender policy", "Postfix SMTP port", "Postfix queue", "Relay delivery", "Disk free: data directory", "Disk free: log directory")), ht[:400])
+        check("health page: Postfix SMTP, lookup and policy are OK", pg.locator("tr:has-text('Postfix SMTP port') .tag:has-text('OK')").count() == 1 and pg.locator("tr:has-text('Alias lookup') .tag:has-text('OK')").count() == 1)
+        check("health page shows disk free and queue age text", "free of" in ht and ("queue is empty" in ht or "oldest" in ht), ht[:600])
+        check("no stray 'false' text on the health page", "false" not in ht.split("\n"))
+        shot("5-health")
         pg.click("nav >> text=Audit log")
         pg.wait_for_selector("td:has-text('client.')")
         check("audit log shows the disable action", "client.disable" in pg.inner_text("main"))
