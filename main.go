@@ -27,7 +27,9 @@ type App struct {
 	act   *ActLog
 	acc   *AccessLog
 
-	trusted     *Sources // addresses exempt from the login throttle
+	trusted     *Sources      // addresses exempt from the login throttle
+	webCert     *certReloader // built-in HTTPS certificate, reloaded without a restart
+	webCertOnce sync.Once
 	trustedOnce sync.Once
 	authAudit   auditLimiter // caps audit rows caused by unauthenticated login failures
 	hc          healthCache
@@ -125,11 +127,14 @@ func main() {
 			}
 		}
 	}()
+	if err := a.initWebCert(); err != nil {
+		log.Fatalf("web interface: %v", err)
+	}
 	httpSrv := a.newHTTPServer()
 	go func() {
 		var err error
 		if cfg.HTTPCert != "" {
-			err = httpSrv.ListenAndServeTLS(cfg.HTTPCert, cfg.HTTPKey)
+			err = httpSrv.ListenAndServeTLS("", "") // the certificate comes from GetCertificate (hot reload)
 		} else {
 			err = httpSrv.ListenAndServe()
 		}
@@ -147,6 +152,19 @@ func main() {
 	au.Log(Event{Kind: "admin", Actor: "system", IP: "-", Action: "system.start", Object: "aliasbox", Detail: map[string]any{"version": version}})
 	log.Printf("AliasBox %s up: socketmap %s, policy %s, http %s, domains %v", version, cfg.MapAddr, cfg.PolicyAddr, cfg.HTTPAddr, cfg.Domains)
 
+	hup := make(chan os.Signal, 1) // SIGHUP (systemctl reload aliasbox): reload the web certificate now, without a restart
+	signal.Notify(hup, syscall.SIGHUP)
+	go func() {
+		for range hup {
+			if a.webCert == nil {
+				log.Print("SIGHUP: no built-in HTTPS certificate to reload")
+				continue
+			}
+			if err := a.webCert.Reload(); err != nil {
+				log.Printf("SIGHUP: web certificate NOT reloaded, still serving the previous one: %v", err)
+			}
+		}
+	}()
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig

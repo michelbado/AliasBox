@@ -112,7 +112,7 @@ func serveTLS(t *testing.T, a *App) string {
 		t.Fatal(err)
 	}
 	srv := a.newHTTPServer()
-	go srv.ServeTLS(ln, a.cfg.HTTPCert, a.cfg.HTTPKey)
+	go srv.ServeTLS(ln, "", "") // the certificate comes from GetCertificate (hot reload)
 	t.Cleanup(func() { srv.Close() })
 	return "https://" + ln.Addr().String()
 }

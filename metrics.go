@@ -236,6 +236,15 @@ func (a *App) metricsHandler(w http.ResponseWriter, r *http.Request, pr *Princip
 
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
+	p.head("aliasbox_certificate_expiry_seconds", "gauge", "Seconds until the certificate expires (negative = expired). cert=web: web UI/API, cert=smtp: inbound SMTP.")
+	if a.webCert != nil {
+		p.sample("aliasbox_certificate_expiry_seconds", int64(time.Until(a.webCert.NotAfter()).Seconds()), "cert", "web")
+	}
+	if a.cfg.SMTPTLSCert != "" {
+		if na, err := certNotAfterFromFile(a.cfg.SMTPTLSCert); err == nil {
+			p.sample("aliasbox_certificate_expiry_seconds", int64(time.Until(na).Seconds()), "cert", "smtp")
+		}
+	}
 	p.head("aliasbox_goroutines", "gauge", "Goroutines in the service.")
 	p.sample("aliasbox_goroutines", runtime.NumGoroutine())
 	p.head("aliasbox_memory_alloc_bytes", "gauge", "Go heap in use.")

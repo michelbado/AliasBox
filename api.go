@@ -231,6 +231,9 @@ func (a *App) newHTTPServer() *http.Server {
 		min = tls.VersionTLS12
 	}
 	s.TLSConfig = &tls.Config{MinVersion: min, CurvePreferences: a.cfg.httpCurves()}
+	if a.cfg.HTTPCert != "" && a.initWebCert() == nil { // a renewed certificate is picked up without a restart (certs.go)
+		s.TLSConfig.GetCertificate = a.webCert.GetCertificate
+	}
 	if a.cfg.HTTPTLSPQ == "require" {
 		s.TLSConfig.MinVersion = tls.VersionTLS13 // the hybrid key exchange exists in TLS 1.3 only
 	}

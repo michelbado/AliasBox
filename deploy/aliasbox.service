@@ -9,6 +9,7 @@ User=aliasbox
 Group=aliasbox
 EnvironmentFile=/etc/aliasbox/aliasbox.env
 ExecStart=/usr/local/bin/aliasbox serve
+ExecReload=/bin/kill -HUP $MAINPID      # systemctl reload aliasbox: reload the web certificate without a restart
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=30

@@ -200,6 +200,16 @@ server {
 
 For labs there is an explicit opt-out, `ALIASBOX_ALLOW_PLAIN_HTTP=true`; the Health page then shows a warning (component *Web UI / API encryption*).
 
+### Replacing certificates
+
+| Certificate | How | Interruption |
+|---|---|---|
+| **Web UI / API served by AliasBox** (`ALIASBOX_HTTP_CERT` / `_KEY`) | Replace the two files in place. The next connections get the new certificate within about 5 seconds, or immediately after `systemctl reload aliasbox` (SIGHUP). **No restart.** A replacement that cannot be loaded (half-written renewal, key that does not match, garbage) never replaces the working certificate: the old one keeps being served and Health shows a warning. | None. |
+| **Inbound SMTP, ports 25 and 465** (`ALIASBOX_SMTP_TLS_CERT` / `_KEY`) | Replace the files, then `systemctl reload postfix` (graceful: sessions in progress finish, the queue is untouched). | None. |
+| **Behind a web proxy** | Renew on the proxy (for example certbot and `nginx -s reload`). | None for AliasBox. |
+
+With Let's Encrypt, a certbot deploy hook that runs `systemctl reload aliasbox postfix` covers both. **Expiry**: Health shows the web and the inbound SMTP certificate (warning 21 days before, critical 7 days before or after expiry), and `/metrics` has `aliasbox_certificate_expiry_seconds{cert="web"|"smtp"}` for alerting. The AliasBox service user needs read access to the SMTP certificate file (the public part) for that check; the private key can stay readable by root only.
+
 ### Inbound mail: flexible or strict TLS
 
 STARTTLS (port 25) and "SSL on connect" (port 465) are two ways of starting the same TLS (same versions, ciphers and post-quantum policy). STARTTLS starts in clear text and upgrades; implicit TLS is encrypted from the first byte. Choose per deployment:

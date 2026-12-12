@@ -174,6 +174,7 @@ try:
     check("SSL on connect: a client that starts in clear text gets no SMTP session", not plain_ok)
     hc = {c["name"]: c for c in api("GET", "/health")[1].get("components", [])}
     check("health probes the implicit-TLS listener", hc.get("postfix_smtps", {}).get("status") == "ok", hc.get("postfix_smtps"))
+    check("health flags an inbound SMTP certificate that expires within days (the test certificate lives 2 days)", hc.get("smtp_cert", {}).get("status") == "crit" and "expires in" in hc.get("smtp_cert", {}).get("detail", ""), hc.get("smtp_cert"))
 
     # --- post-quantum key exchange (ML-KEM hybrid) on inbound TLS: prefer (auto) and require, real Postfix + OpenSSL
     def s_client(*extra, groups=None):

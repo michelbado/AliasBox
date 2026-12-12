@@ -244,7 +244,7 @@ async function auditView(kind) {
 
 // ---------- health ----------
 const HEALTH_NAMES = { api: 'AliasBox API', database: 'Database', socketmap: 'Alias lookup (Postfix socketmap)', policy: 'Sender policy (Postfix policy)', postfix_smtp: 'Postfix SMTP port', postfix_smtps: 'Postfix SMTP port (SSL on connect)',
-  postfix_queue: 'Postfix queue', web_tls: 'Web UI / API encryption', relay: 'Relay delivery (last hour)', disk_data: 'Disk free: data directory', disk_log: 'Disk free: log directory', logs: 'Logs', process: 'AliasBox process' };
+  postfix_queue: 'Postfix queue', web_tls: 'Web UI / API encryption', web_cert: 'Certificate: web UI / API', smtp_cert: 'Certificate: inbound SMTP', relay: 'Relay delivery (last hour)', disk_data: 'Disk free: data directory', disk_log: 'Disk free: log directory', logs: 'Logs', process: 'AliasBox process' };
 async function healthView(main) {
   const box = h('div'), body = h('tbody'), head = h('p'), when = h('p', { class: 'mut' });
   const tag = s => h('span', { class: 'tag ' + (s === 'ok' ? 'ok' : s === 'warn' ? 'warn' : 'bad') }, s === 'ok' ? 'OK' : s === 'warn' ? 'WARNING' : 'CRITICAL');
