@@ -38,6 +38,19 @@ if [ -z "$IN_MODE" ]; then [ -n "$IN_CERT" ] && IN_MODE=may || IN_MODE=none; fi
 case "$IN_MODE" in none|may|encrypt) ;; *) fail "ALIASBOX_SMTP_TLS must be none, may or encrypt";; esac
 case "$IN_MIN" in TLSv1|TLSv1.1|TLSv1.2|TLSv1.3) ;; *) fail "ALIASBOX_SMTP_TLS_MIN must be TLSv1, TLSv1.1, TLSv1.2 or TLSv1.3";; esac
 
+# --- implicit TLS ("SSL on connect", usually port 465) for inbound mail: a second listener that is TLS from the first byte ---
+#   ALIASBOX_SMTPS_PORT = 465 | host:port   (empty = off)  e.g. 465, or 127.0.0.1:2465 for a private listener
+# Always strict (there is no clear-text phase), independent of ALIASBOX_SMTP_TLS (which only controls port 25), and it follows
+# the post-quantum policy below. Needs ALIASBOX_SMTP_TLS_CERT and ALIASBOX_SMTP_TLS_KEY.
+SMTPS="${ALIASBOX_SMTPS_PORT:-}"
+if [ -n "$SMTPS" ]; then
+  [[ "$SMTPS" =~ ^([A-Za-z0-9.-]+:)?[0-9]+$ ]] || fail "ALIASBOX_SMTPS_PORT must be a port (465) or host:port (127.0.0.1:2465)"
+  [ -n "$IN_CERT" ] && [ -n "$IN_KEY" ] || fail "ALIASBOX_SMTPS_PORT needs ALIASBOX_SMTP_TLS_CERT and ALIASBOX_SMTP_TLS_KEY"
+  [ -r "$IN_CERT" ] || fail "cannot read ALIASBOX_SMTP_TLS_CERT ($IN_CERT)"
+  [ -r "$IN_KEY" ] || fail "cannot read ALIASBOX_SMTP_TLS_KEY ($IN_KEY)"
+fi
+TLS_ANY=no; { [ "$IN_MODE" != none ] || [ -n "$SMTPS" ]; } && TLS_ANY=yes   # is there any inbound TLS at all?
+
 # --- post-quantum key exchange (ML-KEM hybrid, e.g. X25519MLKEM768) for INBOUND TLS ---
 #   ALIASBOX_SMTP_TLS_PQ = auto (default) | off | prefer | require
 #       auto     prefer when inbound TLS is on AND this host's OpenSSL supports ML-KEM (3.5 or newer), otherwise off
@@ -50,10 +63,10 @@ openssl_has_mlkem() { command -v openssl >/dev/null 2>&1 && openssl list -tls1_3
 PQ="${ALIASBOX_SMTP_TLS_PQ:-auto}"
 case "$PQ" in auto|off|prefer|require) ;; *) fail "ALIASBOX_SMTP_TLS_PQ must be auto, off, prefer or require";; esac
 if [ "$PQ" = auto ]; then
-  if [ "$IN_MODE" != none ] && openssl_has_mlkem; then PQ=prefer; else PQ=off; fi
+  if [ "$TLS_ANY" = yes ] && openssl_has_mlkem; then PQ=prefer; else PQ=off; fi
 fi
 if [ "$PQ" != off ]; then
-  [ "$IN_MODE" != none ] || fail "ALIASBOX_SMTP_TLS_PQ=$PQ needs inbound TLS: set ALIASBOX_SMTP_TLS_CERT and ALIASBOX_SMTP_TLS_KEY"
+  [ "$TLS_ANY" = yes ] || fail "ALIASBOX_SMTP_TLS_PQ=$PQ needs inbound TLS: set ALIASBOX_SMTP_TLS_CERT and ALIASBOX_SMTP_TLS_KEY"
   openssl_has_mlkem || fail "ALIASBOX_SMTP_TLS_PQ=$PQ needs OpenSSL 3.5 or newer (ML-KEM); this host has: $(openssl version 2>/dev/null || echo 'no openssl')"
 fi
 if [ "$PQ" = require ]; then
@@ -91,13 +104,29 @@ else
         "smtpd_tls_loglevel=1"
 fi
 
+# the implicit-TLS listener: remove stale ones (the port was changed or cleared), then create or refresh the wanted one
+stale=()
+while read -r svc type _ _ _ _ _ cmd _; do
+  [ "$type" = inet ] && [ "$cmd" = smtpd ] && [ "$svc" != "$SMTPS" ] || continue
+  "${PC[@]}" -P "$svc/inet/smtpd_tls_wrappermode" 2>/dev/null | grep -q ' = yes$' && stale+=("$svc")
+done < <("${PC[@]}" -M)
+for svc in "${stale[@]}"; do "${PC[@]}" -M -X "$svc/inet"; done
+if [ -n "$SMTPS" ]; then
+  "${PC[@]}" -M "$SMTPS/inet=$SMTPS inet n - n - - smtpd"
+  "${PC[@]}" -P "$SMTPS/inet/smtpd_tls_wrappermode=yes" "$SMTPS/inet/smtpd_tls_security_level=encrypt" \
+              "$SMTPS/inet/smtpd_tls_cert_file=$IN_CERT" "$SMTPS/inet/smtpd_tls_key_file=$IN_KEY" \
+              "$SMTPS/inet/smtpd_tls_protocols=>=$IN_MIN" "$SMTPS/inet/smtpd_tls_mandatory_protocols=>=$IN_MIN" \
+              "$SMTPS/inet/smtpd_tls_loglevel=1"
+fi
+
 # per-service override on every inbound smtpd listener (postconf -P does not accept spaces, so the list is comma separated)
 PQ_HYBRIDS="X25519MLKEM768,SecP256r1MLKEM768,SecP384r1MLKEM1024"
 case "$PQ" in prefer) PQ_CURVES="$PQ_HYBRIDS,X25519,X448,prime256v1,secp384r1,secp521r1";; require) PQ_CURVES="$PQ_HYBRIDS";; esac
 while read -r svc type _ _ _ _ _ cmd _; do          # postconf -M: service type private unpriv chroot wakeup maxproc command
   [ "$type" = inet ] && [ "$cmd" = smtpd ] || continue
-  if [ "$PQ" = off ]; then "${PC[@]}" -P -X "$svc/inet/tls_eecdh_auto_curves" 2>/dev/null || true
-  else "${PC[@]}" -P "$svc/inet/tls_eecdh_auto_curves=$PQ_CURVES"; fi
+  # the implicit-TLS listener always has TLS; port 25 only when ALIASBOX_SMTP_TLS is not none
+  if [ "$PQ" != off ] && { [ "$svc" = "$SMTPS" ] || [ "$IN_MODE" != none ]; }; then "${PC[@]}" -P "$svc/inet/tls_eecdh_auto_curves=$PQ_CURVES"
+  else "${PC[@]}" -P -X "$svc/inet/tls_eecdh_auto_curves" 2>/dev/null || true; fi
 done < <("${PC[@]}" -M)
 
 # --- the masking domains and the alias lookup (AliasBox socketmap) ---

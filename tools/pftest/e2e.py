@@ -6,7 +6,7 @@ import json, os, re, shutil, signal, smtplib, subprocess, sys, threading, time, 
 
 ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", ".."))
 P = "/var/tmp/aliasbox-e2e"          # must be traversable by the 'postfix' user (not /tmp/claude-*)
-SMTP, RELAY, HTTP = 2525, 2626, 8080
+SMTP, RELAY, HTTP, SMTPS = 2525, 2626, 8080, 2535   # SMTPS = the implicit-TLS ("SSL on connect") listener
 PW = "a-Very-Long-Passw0rd!"
 procs, fails = [], []
 
@@ -19,7 +19,7 @@ def sh(*a, **k): return subprocess.run(a, capture_output=True, text=True, **k)
 env = dict(os.environ, ALIASBOX_DOMAINS="notify.maskdomain.local,alt.maskdomain.local", ALIASBOX_HOSTNAME="mx.test.local",
            ALIASBOX_ENVELOPE_FROM="bounce@example.test", ALIASBOX_RELAY_HOST=f"127.0.0.1:{RELAY}", ALIASBOX_RELAY_TLS="none",
            ALIASBOX_MAIL_LOG=f"{P}/log/mail.log", ALIASBOX_DATA=f"{P}/ab/data", ALIASBOX_LOG_DIR=f"{P}/ab/log",
-           ALIASBOX_COOKIE_SECURE="false", ALIASBOX_SMTP_TLS_CERT=f"{P}/tls/cert.pem", ALIASBOX_SMTP_TLS_KEY=f"{P}/tls/key.pem", ALIASBOX_SMTP_CHECK=f"127.0.0.1:{SMTP}", ALIASBOX_POSTFIX_CONFIG_DIR=f"{P}/etc", ALIASBOX_HTTP_ADDR=f"127.0.0.1:{HTTP}")
+           ALIASBOX_COOKIE_SECURE="false", ALIASBOX_SMTPS_PORT=f"127.0.0.1:{SMTPS}", ALIASBOX_SMTP_TLS_CERT=f"{P}/tls/cert.pem", ALIASBOX_SMTP_TLS_KEY=f"{P}/tls/key.pem", ALIASBOX_SMTP_CHECK=f"127.0.0.1:{SMTP}", ALIASBOX_POSTFIX_CONFIG_DIR=f"{P}/etc", ALIASBOX_HTTP_ADDR=f"127.0.0.1:{HTTP}")
 
 def start_relay():
     f = open(f"{P}/relay.log", "a")
@@ -154,6 +154,27 @@ try:
     check("'encrypt' mode accepts the same client over STARTTLS", code == 250 and wait(lambda: len(relay_lines()) > n0), (code, ver))
     sh("postconf", "-c", f"{P}/etc", "-e", "smtpd_tls_security_level=may"); sh("postfix", "-c", f"{P}/etc", "reload"); time.sleep(1.5)
 
+    # --- implicit TLS ("SSL on connect") listener: TLS from the first byte, always strict
+    def send_ssl(subj):
+        try:
+            s = smtplib.SMTP_SSL("127.0.0.1", SMTPS, timeout=20, context=tctx)
+        except Exception as e: return 0, str(e)
+        try:
+            s.sendmail("alerts@trading.example", ["mask1@notify.maskdomain.local"], f"From: alerts@trading.example\r\nTo: mask1@notify.maskdomain.local\r\nSubject: {subj}\r\nMessage-ID: <{subj}-{time.time()}@t.example>\r\n\r\nbody\r\n")
+            return 250, s.sock.version()
+        except smtplib.SMTPException as e: return getattr(e, "smtp_code", 0), str(e)
+        finally:
+            try: s.quit()
+            except Exception: pass
+    n0 = len(relay_lines()); code, ver = send_ssl("ssl-on-connect")
+    check("SSL on connect: mail sent to the implicit-TLS port is accepted and relayed", code == 250 and ver in ("TLSv1.2", "TLSv1.3") and wait(lambda: len(relay_lines()) > n0), (code, ver))
+    try:
+        smtplib.SMTP("127.0.0.1", SMTPS, timeout=4).quit(); plain_ok = True
+    except Exception: plain_ok = False
+    check("SSL on connect: a client that starts in clear text gets no SMTP session", not plain_ok)
+    hc = {c["name"]: c for c in api("GET", "/health")[1].get("components", [])}
+    check("health probes the implicit-TLS listener", hc.get("postfix_smtps", {}).get("status") == "ok", hc.get("postfix_smtps"))
+
     # --- post-quantum key exchange (ML-KEM hybrid) on inbound TLS: prefer (auto) and require, real Postfix + OpenSSL
     def s_client(*extra, groups=None):
         a = ["openssl", "s_client", "-starttls", "smtp", "-connect", f"127.0.0.1:{SMTP}", "-servername", "mx.test.local"] + list(extra)
@@ -171,6 +192,9 @@ try:
     if sh("openssl", "list", "-tls1_3", "-tls-groups").stdout.find("X25519MLKEM768") >= 0:
         check("auto: the hybrid is negotiated with a client that supports ML-KEM", group_of(s_client(groups="X25519MLKEM768:X25519")) == "X25519MLKEM768", group_of(s_client(groups="X25519MLKEM768:X25519")))
         check("auto: a classical-only client still connects (X25519)", group_of(s_client(groups="X25519")) == "X25519")
+        def s_client_ssl(groups):   # implicit TLS: no -starttls
+            r = sh("openssl", "s_client", "-connect", f"127.0.0.1:{SMTPS}", "-servername", "mx.test.local", "-groups", groups, input="QUIT\n"); return r.stdout + r.stderr
+        check("auto: the implicit-TLS listener also negotiates the hybrid", group_of(s_client_ssl("X25519MLKEM768:X25519")) == "X25519MLKEM768")
         check("Postfix logs the post-quantum key exchange", wait(lambda: re.search(r"postfix/smtpd\[\d+\]: .*TLS connection established from .*key-exchange X25519MLKEM768", open(f"{P}/log/mail.log").read()) is not None, 5))
         reconf(ALIASBOX_SMTP_TLS="encrypt", ALIASBOX_SMTP_TLS_PQ="require")
         check("require: a client with ML-KEM connects with the hybrid", group_of(s_client(groups="X25519MLKEM768:X25519")) == "X25519MLKEM768")
@@ -178,6 +202,10 @@ try:
         check("require: a classical-only client is refused", group_of(out) is None and ("alert" in out.lower() or "error" in out.lower()), out[-300:])
         out = s_client("-tls1_2")
         check("require: a TLS 1.2 client is refused", "Negotiated TLS1.3 group" not in out and "Cipher is TLS" not in out and ("alert" in out.lower() or "error" in out.lower()), out[-200:])
+        out = s_client_ssl("X25519")
+        check("require: the implicit-TLS listener refuses a classical-only client too", group_of(out) is None and ("alert" in out.lower() or "error" in out.lower()), out[-200:])
+        n0 = len(relay_lines()); code, ver = send_ssl("ssl-require")
+        check("require: SSL on connect still delivers for a client with ML-KEM", code == 250 and wait(lambda: len(relay_lines()) > n0), (code, ver))
         n0 = len(relay_lines()); code, ver = send_tls("pq-require")
         check("require: a normal mail client (OpenSSL 3.5, ML-KEM) delivers through it", code == 250 and wait(lambda: len(relay_lines()) > n0), (code, ver))
         reconf(ALIASBOX_SMTP_TLS_PQ="off")

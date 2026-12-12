@@ -21,6 +21,7 @@ type Config struct {
 	Hostname      string
 	Domains       []string // masking domains (Postfix virtual_alias_domains)
 	SMTPCheck     string   // where the health check probes Postfix's SMTP port
+	SMTPSAddr     string   // inbound implicit-TLS listener ("465" or host:port), probed by the health check; empty = not configured
 	MapAddr       string   // socketmap server Postfix queries for alias -> destinations
 	PolicyAddr    string   // policy server Postfix queries for sender/recipient checks
 	LogDir        string   // AliasBox activity logs (JSONL, one file per UTC day)
@@ -78,6 +79,7 @@ func loadConfig() (*Config, error) {
 		HTTPAddr:         env("HTTP_ADDR", "0.0.0.0:8080"),
 		Hostname:         env("HOSTNAME", "aliasbox.local"),
 		SMTPCheck:        env("SMTP_CHECK", "127.0.0.1:25"),
+		SMTPSAddr:        env("SMTPS_PORT", ""),
 		MapAddr:          env("MAP_ADDR", "127.0.0.1:9001"),
 		PolicyAddr:       env("POLICY_ADDR", "127.0.0.1:9002"),
 		LogDir:           env("LOG_DIR", "/var/log/aliasbox"),

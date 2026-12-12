@@ -131,6 +131,24 @@ func (a *App) checkSMTP() compStatus {
 	return compStatus{"postfix_smtp", "ok", fmt.Sprintf("SMTP port accepting connections (%d ms)", d.Milliseconds())}
 }
 
+// probeAddrForSMTPS turns ALIASBOX_SMTPS_PORT ("465" or host:port) into an address to probe.
+func probeAddrForSMTPS(v string) string {
+	if !strings.Contains(v, ":") {
+		return "127.0.0.1:" + v
+	}
+	return v
+}
+
+// checkSMTPS probes the inbound implicit-TLS listener (only when ALIASBOX_SMTPS_PORT is configured). A bare TCP connect:
+// Postfix logs it as a connection lost during the TLS handshake, which is harmless.
+func (a *App) checkSMTPS() compStatus {
+	d, err := probeTCP(probeAddrForSMTPS(a.cfg.SMTPSAddr))
+	if err != nil {
+		return compStatus{"postfix_smtps", "crit", "Postfix is not accepting connections on the implicit-TLS (SSL on connect) port: platforms that use it cannot deliver"}
+	}
+	return compStatus{"postfix_smtps", "ok", fmt.Sprintf("implicit-TLS port accepting connections (%d ms)", d.Milliseconds())}
+}
+
 func (a *App) checkQueue() compStatus {
 	q, err := a.queueSnapshot()
 	if err != nil {
@@ -250,9 +268,13 @@ func (a *App) healthDetail() *healthReport {
 	rep := &healthReport{Status: "ok", CheckedAt: time.Now().Unix(), Version: version, UptimeSecs: int64(time.Since(startedAt).Seconds())}
 	rep.Components = []compStatus{
 		{"api", "ok", "answering requests"},
-		a.checkDB(), a.checkMap(), a.checkPolicy(), a.checkSMTP(), a.checkQueue(), a.checkRelay(), a.checkWebTLS(),
-		a.checkDisk("disk_data", a.cfg.DataDir), a.checkDisk("disk_log", a.cfg.LogDir), a.checkLogs(), a.checkProcess(),
+		a.checkDB(), a.checkMap(), a.checkPolicy(), a.checkSMTP(),
 	}
+	if a.cfg.SMTPSAddr != "" {
+		rep.Components = append(rep.Components, a.checkSMTPS())
+	}
+	rep.Components = append(rep.Components, a.checkQueue(), a.checkRelay(), a.checkWebTLS(),
+		a.checkDisk("disk_data", a.cfg.DataDir), a.checkDisk("disk_log", a.cfg.LogDir), a.checkLogs(), a.checkProcess())
 	for _, c := range rep.Components {
 		rep.Status = worse(rep.Status, c.Status)
 	}

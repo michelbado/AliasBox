@@ -2,9 +2,11 @@ package main
 
 import (
 	"bufio"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -413,4 +415,174 @@ func TestPostfixConfigPostQuantumPolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Implicit TLS ("SSL on connect", port 465) for INBOUND mail: an extra smtpd listener in master.cf that is TLS from the
+// first byte. It is independent of the port-25 mode, needs a certificate, follows the post-quantum policy, and is
+// removed again when the setting is cleared or moved.
+func TestPostfixConfigImplicitTLSListener(t *testing.T) {
+	postconf, err := exec.LookPath("postconf")
+	if err != nil {
+		t.Skip("postconf not installed")
+	}
+	files := t.TempDir()
+	cert, key := filepath.Join(files, "cert.pem"), filepath.Join(files, "key.pem")
+	os.WriteFile(cert, []byte("x"), 0o644)
+	os.WriteFile(key, []byte("x"), 0o600)
+	shimDir := t.TempDir() // a host with ML-KEM support
+	os.WriteFile(filepath.Join(shimDir, "openssl"), []byte("#!/bin/sh\ncase \"$*\" in\n\"list -tls1_3 -tls-groups\") echo 'secp256r1:x25519:X25519MLKEM768';;\nesac\n"), 0o755)
+	const master = "smtp      inet  n       -       n       -       -       smtpd\nsmtp      unix  -       -       n       -       -       smtp\n"
+	newDir := func() string {
+		d := t.TempDir()
+		os.WriteFile(filepath.Join(d, "main.cf"), []byte("queue_directory = "+d+"\n"), 0o644)
+		os.WriteFile(filepath.Join(d, "master.cf"), []byte(master), 0o644)
+		return d
+	}
+	run := func(dir string, env ...string) error {
+		cmd := exec.Command("bash", "deploy/postfix-config.sh", dir)
+		cmd.Env = append([]string{"PATH=" + shimDir + string(os.PathListSeparator) + os.Getenv("PATH"), "ALIASBOX_DOMAINS=mask.example.test", "ALIASBOX_HOSTNAME=mx.example.test", "ALIASBOX_ENVELOPE_FROM=bounce@example.test", "ALIASBOX_RELAY_HOST=relay.example.com:587"}, env...)
+		return cmd.Run()
+	}
+	param := func(dir, svc, name string) string {
+		b, _ := exec.Command(postconf, "-c", dir, "-P", svc+"/inet/"+name).Output()
+		_, v, _ := strings.Cut(strings.TrimSpace(string(b)), " = ")
+		return v
+	}
+	services := func(dir string) string { b, _ := exec.Command(postconf, "-c", dir, "-M").Output(); return string(b) }
+	hasService := func(dir, name string) bool { // postconf pads the columns: "465        inet ..."
+		return regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(name) + `\s+inet\s`).MatchString(services(dir))
+	}
+	tlsOn := []string{"ALIASBOX_SMTP_TLS_CERT=" + cert, "ALIASBOX_SMTP_TLS_KEY=" + key}
+
+	t.Run("465: TLS from the first byte, strict, own certificate, port 25 untouched", func(t *testing.T) {
+		t.Parallel()
+		d := newDir()
+		if err := run(d, append(tlsOn, "ALIASBOX_SMTPS_PORT=465")...); err != nil {
+			t.Fatal(err)
+		}
+		if !hasService(d, "465") {
+			t.Fatalf("no listener on 465:\n%s", services(d))
+		}
+		want := map[string]string{"smtpd_tls_wrappermode": "yes", "smtpd_tls_security_level": "encrypt", "smtpd_tls_cert_file": cert, "smtpd_tls_key_file": key,
+			"smtpd_tls_protocols": ">=TLSv1.2", "smtpd_tls_mandatory_protocols": ">=TLSv1.2"}
+		for k, v := range want {
+			if got := param(d, "465", k); got != v {
+				t.Errorf("465: %s = %q, want %q", k, got, v)
+			}
+		}
+		if param(d, "smtp", "smtpd_tls_wrappermode") != "" {
+			t.Error("port 25 must not become implicit TLS")
+		}
+	})
+	t.Run("host:port form (private listener)", func(t *testing.T) {
+		t.Parallel()
+		d := newDir()
+		if err := run(d, append(tlsOn, "ALIASBOX_SMTPS_PORT=127.0.0.1:2465")...); err != nil {
+			t.Fatal(err)
+		}
+		if param(d, "127.0.0.1:2465", "smtpd_tls_wrappermode") != "yes" {
+			t.Errorf("no implicit TLS listener:\n%s", services(d))
+		}
+	})
+	t.Run("independent of the port-25 mode: certificate only on the 465 listener when port 25 has TLS off", func(t *testing.T) {
+		t.Parallel()
+		d := newDir()
+		if err := run(d, append(tlsOn, "ALIASBOX_SMTPS_PORT=465", "ALIASBOX_SMTP_TLS=none")...); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := exec.Command(postconf, "-c", d, "-h", "smtpd_tls_security_level").Output(); strings.TrimSpace(string(b)) != "none" {
+			t.Errorf("port 25 must stay without TLS, got %q", b)
+		}
+		if param(d, "465", "smtpd_tls_cert_file") != cert {
+			t.Error("the 465 listener needs its own certificate settings")
+		}
+	})
+	t.Run("follows the post-quantum policy (also when only 465 has TLS)", func(t *testing.T) {
+		t.Parallel()
+		d := newDir()
+		if err := run(d, append(tlsOn, "ALIASBOX_SMTPS_PORT=465", "ALIASBOX_SMTP_TLS=none")...); err != nil {
+			t.Fatal(err)
+		}
+		if got := param(d, "465", "tls_eecdh_auto_curves"); !strings.HasPrefix(got, "X25519MLKEM768,") {
+			t.Errorf("465 must prefer the hybrid, got %q", got)
+		}
+		if param(d, "smtp", "tls_eecdh_auto_curves") != "" {
+			t.Error("port 25 has no TLS in this setup and needs no override")
+		}
+	})
+	t.Run("moving the port removes the old listener, clearing it removes the listener", func(t *testing.T) {
+		t.Parallel()
+		d := newDir()
+		for _, p := range []string{"465", "2465"} {
+			if err := run(d, append(tlsOn, "ALIASBOX_SMTPS_PORT="+p)...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if hasService(d, "465") || !hasService(d, "2465") {
+			t.Errorf("only the 2465 listener may remain:\n%s", services(d))
+		}
+		if err := run(d, tlsOn...); err != nil {
+			t.Fatal(err)
+		}
+		if hasService(d, "465") || hasService(d, "2465") || !hasService(d, "smtp") {
+			t.Errorf("no implicit-TLS listener expected, port 25 must remain:\n%s", services(d))
+		}
+	})
+	for _, c := range []struct {
+		name string
+		env  []string
+	}{
+		{"needs a certificate", []string{"ALIASBOX_SMTPS_PORT=465"}},
+		{"not a port", append([]string{"ALIASBOX_SMTPS_PORT=smtps"}, tlsOn...)},
+		{"shell metacharacters", append([]string{"ALIASBOX_SMTPS_PORT=465;id"}, tlsOn...)},
+		{"unreadable certificate", []string{"ALIASBOX_SMTPS_PORT=465", "ALIASBOX_SMTP_TLS_CERT=/nonexistent/c.pem", "ALIASBOX_SMTP_TLS_KEY=" + key}},
+	} {
+		c := c
+		t.Run("refused: "+c.name, func(t *testing.T) {
+			t.Parallel()
+			if err := run(newDir(), c.env...); err == nil {
+				t.Error("must be refused")
+			}
+		})
+	}
+}
+
+func TestHealthProbesTheImplicitTLSListenerWhenConfigured(t *testing.T) {
+	a, _, _, _ := healthApp(t)
+	if _, d := comp(map[string]any{"components": componentsAsAny(a.healthDetail().Components)}, "postfix_smtps"); d != "" {
+		t.Errorf("no 465 listener configured: no component expected, got %q", d)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	a.cfg.SMTPSAddr = ln.Addr().String()
+	if got := a.checkSMTPS(); got.Name != "postfix_smtps" || got.Status != "ok" {
+		t.Errorf("listener up: %+v", got)
+	}
+	ln.Close()
+	if got := a.checkSMTPS(); got.Status != "crit" {
+		t.Errorf("listener down must be critical: %+v", got)
+	}
+	a.cfg.SMTPSAddr = "465"
+	if got := probeAddrForSMTPS("465"); got != "127.0.0.1:465" {
+		t.Errorf("a bare port is probed on loopback, got %q", got)
+	}
+}
+
+func componentsAsAny(in []compStatus) []any {
+	out := make([]any, len(in))
+	for i, c := range in {
+		out[i] = map[string]any{"name": c.Name, "status": c.Status, "detail": c.Detail}
+	}
+	return out
 }
