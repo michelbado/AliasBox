@@ -145,7 +145,9 @@ crit < 5% or 1 GB. Host CPU, memory, network and disk IOPS are not collected: ru
 | `BEHIND_PROXY` | `false` | Declares that a web proxy in front terminates HTTPS and talks plain HTTP to AliasBox (enables HSTS, keeps cookies `Secure`). |
 | `ALLOW_PLAIN_HTTP` | `false` | Labs only: allow plain HTTP on a non-loopback address. Cookies are then not `Secure` (a browser would reject them over HTTP) and the Health page warns. |
 | `COOKIE_SECURE` | `true` (`false` with `ALLOW_PLAIN_HTTP`) | `Secure` flag on the session cookie; an explicit value always wins. |
-| `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` from a reverse proxy. |
+| `TRUST_PROXY` | `false` | Read the client address from `X-Forwarded-For` (the last entry) — only on connections that come from `TRUSTED_PROXIES`, and only with `BEHIND_PROXY=true`; otherwise AliasBox refuses to start. A caller who reaches port 8080 directly cannot forge an address (login throttle, trusted-login exemption, audit IPs). |
+| `TRUSTED_PROXIES` | `127.0.0.1,::1` | IPs or CIDR ranges of your reverse proxy. `0.0.0.0/0` and `::/0` are refused. |
+| `ALLOW_REMOTE_HOOKS` | `false` | `MAP_ADDR` and `POLICY_ADDR` (Postfix's alias lookup and sender policy) have no authentication and the lookup returns real destination addresses, so they must be on loopback. Set this only if Postfix runs on another host and the path is firewalled. |
 | `MAP_ADDR`, `POLICY_ADDR` | `127.0.0.1:9001`, `127.0.0.1:9002` | Postfix hook listeners. |
 | `SMTP_CHECK` | `127.0.0.1:25` | Where the health check probes Postfix. |
 | `SMTP_INTERFACES` | `all` | Postfix `inet_interfaces` for port 25. |

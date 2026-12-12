@@ -85,6 +85,9 @@ func main() {
 		db.Close()
 		return
 	case "serve":
+		if err := cfg.checkGuards(); err != nil {
+			log.Fatalf("configuration: %v", err)
+		}
 		mode, err := cfg.httpExposure()
 		if err != nil {
 			log.Fatalf("web interface: %v", err)

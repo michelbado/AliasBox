@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -37,9 +38,14 @@ type Config struct {
 	PostfixSudo      bool   // run postqueue/postsuper through "sudo -n" (service user is unprivileged)
 
 	CookieSecure bool
-	TrustProxy   bool // trust X-Forwarded-For for the HTTP API
-	HTTPCert     string
-	HTTPKey      string
+	TrustProxy   bool // trust X-Forwarded-For for the HTTP API, but only on connections that come from TrustedProxies
+	// Addresses of the reverse proxy (comma separated IPs or CIDRs); default loopback, the usual nginx/Caddy on the same host.
+	TrustedProxies string
+	// The socketmap and policy listeners have no authentication (the socketmap returns real destinations): loopback only,
+	// unless the operator explicitly accepts a remote Postfix.
+	AllowRemoteHooks bool
+	HTTPCert         string
+	HTTPKey          string
 
 	// How the web UI/API is protected (see httpExposure): own certificate, a TLS-terminating proxy in front, or plain HTTP.
 	HTTPBehindProxy bool   // a proxy in front terminates HTTPS and talks plain HTTP to us
@@ -99,6 +105,8 @@ func loadConfig() (*Config, error) {
 		HTTPMinTLS:       env("HTTP_TLS_MIN", ""),
 		HTTPTLSPQ:        env("HTTP_TLS_PQ", ""),
 		TrustProxy:       envBool("TRUST_PROXY", false),
+		TrustedProxies:   env("TRUSTED_PROXIES", "127.0.0.1,::1"),
+		AllowRemoteHooks: envBool("ALLOW_REMOTE_HOOKS", false),
 		HTTPCert:         env("HTTP_CERT", ""),
 		HTTPKey:          env("HTTP_KEY", ""),
 	}
@@ -234,4 +242,80 @@ func (c *Config) httpCurves() []tls.CurveID {
 		return hybrids
 	}
 	return append(hybrids, classical...)
+}
+
+// proxyPrefixes parses TrustedProxies (IPs or CIDRs). A prefix that covers the whole address space would let any caller
+// pose as the proxy, so it is refused.
+func (c *Config) proxyPrefixes() ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, f := range strings.Split(c.TrustedProxies, ",") {
+		if f = strings.TrimSpace(f); f == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(f)
+		if err != nil {
+			a, err2 := netip.ParseAddr(f)
+			if err2 != nil {
+				return nil, fmt.Errorf("ALIASBOX_TRUSTED_PROXIES: %q is neither an IP address nor a CIDR range", f)
+			}
+			p = netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen())
+		}
+		if p.Bits() == 0 {
+			return nil, fmt.Errorf("ALIASBOX_TRUSTED_PROXIES: %q would trust every address; list the address of your proxy", f)
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
+}
+
+// fromTrustedProxy reports whether the TCP peer is one of the configured proxies.
+func (c *Config) fromTrustedProxy(remoteAddr string) bool {
+	nets, err := c.proxyPrefixes()
+	if err != nil {
+		return false
+	}
+	h, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		return false
+	}
+	a, err := netip.ParseAddr(h)
+	if err != nil {
+		return false
+	}
+	a = a.Unmap()
+	for _, p := range nets {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkGuards refuses settings that would quietly weaken security:
+//   - ALIASBOX_TRUST_PROXY needs a declared proxy (ALIASBOX_BEHIND_PROXY) and a valid, narrow ALIASBOX_TRUSTED_PROXIES:
+//     the client address is read from X-Forwarded-For only on connections from those addresses, so a caller who reaches
+//     the port directly cannot forge an address (login throttle, trusted-login exemption, audit IPs);
+//   - the socketmap and policy listeners (no authentication) must be on loopback unless ALIASBOX_ALLOW_REMOTE_HOOKS=true.
+func (c *Config) checkGuards() error {
+	if c.TrustProxy {
+		if !c.HTTPBehindProxy {
+			return errors.New("ALIASBOX_TRUST_PROXY=true needs ALIASBOX_BEHIND_PROXY=true: it is only for a reverse proxy in front of AliasBox")
+		}
+		nets, err := c.proxyPrefixes()
+		if err != nil {
+			return err
+		}
+		if len(nets) == 0 {
+			return errors.New("ALIASBOX_TRUST_PROXY=true needs ALIASBOX_TRUSTED_PROXIES (the address of the proxy)")
+		}
+	} else if _, err := c.proxyPrefixes(); err != nil {
+		return err
+	}
+	for _, h := range []struct{ name, addr string }{{"ALIASBOX_MAP_ADDR", c.MapAddr}, {"ALIASBOX_POLICY_ADDR", c.PolicyAddr}} {
+		if !c.AllowRemoteHooks && !isLoopbackAddr(h.addr) {
+			return fmt.Errorf("%s=%s: this listener has no authentication (the socketmap returns real destination addresses); "+
+				"it must be on loopback (127.0.0.1). Set ALIASBOX_ALLOW_REMOTE_HOOKS=true only if Postfix runs on another host and the path is firewalled", h.name, h.addr)
+		}
+	}
+	return nil
 }

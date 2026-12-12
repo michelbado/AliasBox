@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -81,10 +82,13 @@ func readJSONMax(r *http.Request, v any, max int64) error {
 }
 
 func (a *App) clientIP(r *http.Request) string {
-	if a.cfg.TrustProxy {
+	if a.cfg.TrustProxy && a.cfg.fromTrustedProxy(r.RemoteAddr) {
 		if x := r.Header.Get("X-Forwarded-For"); x != "" {
 			parts := strings.Split(x, ",")
-			return strings.TrimSpace(parts[len(parts)-1]) // last hop = added by our trusted proxy
+			// last hop = added by our trusted proxy; anything that is not an address is ignored
+			if ip, err := netip.ParseAddr(strings.TrimSpace(parts[len(parts)-1])); err == nil {
+				return ip.Unmap().String()
+			}
 		}
 	}
 	h, _, _ := net.SplitHostPort(r.RemoteAddr)
