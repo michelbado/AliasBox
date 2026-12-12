@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+	"unicode/utf8"
 )
 
 // Keys are derived per purpose from the master key so a leak of one use does not expose the others.
@@ -97,5 +98,6 @@ func maskEmail(e string) string {
 	if at < 1 {
 		return "***"
 	}
-	return e[:1] + "***" + e[at:]
+	_, n := utf8.DecodeRuneInString(e) // first character, not first byte (a UTF-8 letter must not be cut in half)
+	return e[:n] + "***" + e[at:]
 }

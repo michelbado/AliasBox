@@ -226,8 +226,11 @@ var (
 	reOrig   = regexp.MustCompile(`orig_to=<([^>]*)>`)
 	reRelay  = regexp.MustCompile(`relay=([^,]+)`)
 	reStatus = regexp.MustCompile(`status=(\w+) \((.*)\)\s*$`)
-	// local part: the full RFC 5322 "atext" set, so unusual characters (o'brien, a+b, x=y) can never be left unmasked
-	reEmail     = regexp.MustCompile("[A-Za-z0-9!#$%&'*+/=?^_`{|}~.\\-]+@[A-Za-z0-9.\\-]+")
+	// Deny by default: ANY run of characters that contains an "@" is treated as an address, whatever it is made of
+	// (ASCII atext, UTF-8 local parts and domains, domain literals like user@[203.0.113.5]). Only whitespace and the
+	// punctuation Postfix puts around addresses end a token. An allow-list of address characters would let every
+	// character outside it (the first non-ASCII letter, "[") end the match and leave part of the address readable.
+	reEmail     = regexp.MustCompile(`[^\s<>,;()"]+@[^\s<>,;()"]+`)
 	reFullEmail = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+/=?^_`{|}~.\\-]+@[A-Za-z0-9.\\-]+$")
 )
 
@@ -241,8 +244,11 @@ func (a *App) maskLine(s string) string {
 	var b strings.Builder
 	last := 0
 	for _, m := range idx {
-		e := s[m[0]:m[1]]
+		tok := s[m[0]:m[1]]
 		b.WriteString(s[last:m[0]])
+		// sentence punctuation after an address ("...@example.com:" or "....") is not part of it
+		e := strings.TrimRight(tok, ".:!?'`")
+		tail := tok[len(e):]
 		_, d, ok := splitAddr(e)
 		isSender := strings.HasSuffix(s[:m[0]], "from=<")
 		if isSender || (ok && (a.cfg.ownsDomain(d) || d == discardDomain)) {
@@ -250,6 +256,7 @@ func (a *App) maskLine(s string) string {
 		} else {
 			b.WriteString(maskEmail(e))
 		}
+		b.WriteString(tail)
 		last = m[1]
 	}
 	b.WriteString(s[last:])
@@ -257,8 +264,9 @@ func (a *App) maskLine(s string) string {
 }
 
 // atext: characters that can be part of an address token; a match must not touch another of them.
+// Bytes >= 0x80 (UTF-8) count as token characters: "ller@example.com" must not match inside "müller@example.com".
 func isTokenChar(c byte) bool {
-	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.IndexByte("!#$%&'*+/=?^_`{|}~.-@", c) >= 0
+	return c >= 0x80 || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.IndexByte("!#$%&'*+/=?^_`{|}~.-@", c) >= 0
 }
 
 // tokenContains reports whether term occurs in line as a WHOLE token (case-insensitive): "real1@x.local" must not

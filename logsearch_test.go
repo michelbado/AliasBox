@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func plog(ts time.Time, qid, rest string) string {
@@ -300,5 +301,85 @@ func TestQueueViewHidesRealAddressesFromRolesWithoutReveal(t *testing.T) {
 	}
 	if full := a.queueRecipients(e, true); !strings.Contains(full[0]["reason"], "real1@email.local") {
 		t.Errorf("role with reveal sees the original text: %v", full)
+	}
+}
+
+// Real destinations are not always plain ASCII (internationalised local parts and domains, domain literals):
+// a role without reveal must never see ANY part of them. Found by the security review (C-052).
+func TestMaskLineHidesNonASCIIAndDomainLiteralAddresses(t *testing.T) {
+	a := newTestApp(t)
+	a.cfg.Domains = []string{"notify.maskdomain.local"}
+	// maskEmail keeps the first character and the domain (like "j***@gmail.com"): only the rest of the local part is secret
+	real := []struct{ addr, secret string }{
+		{"jörg@bücher.de", "örg"}, {"ahmed@مثال.com", "hmed"}, {"müller@example.com", "üller"}, {"user@[203.0.113.5]", "ser"},
+		{"user@[IPv6:2001:db8::1]", "ser"}, {"名前@例え.jp", "前"}, {"o'brien+tag@example.org", "brien"},
+	}
+	for _, c := range real {
+		for _, line := range []string{
+			"Dec 12 00:00:01 mx postfix/smtp[9]: ABC123DEF0: to=<" + c.addr + ">, orig_to=<mask1@notify.maskdomain.local>, relay=r[203.0.113.9]:587, status=sent (250 OK)",
+			"Dec 12 00:00:01 mx postfix/smtp[9]: ABC123DEF0: to=<" + c.addr + ">, status=deferred (host r said: 450 <" + c.addr + ">: try later)",
+			"host r said: 550 5.1.1 " + c.addr + ": mailbox unavailable.",
+		} {
+			got := a.maskLine(line)
+			if strings.Contains(got, c.secret) {
+				t.Errorf("address %q leaks %q through maskLine:\n  in : %s\n  out: %s", c.addr, c.secret, line, got)
+			}
+			if !strings.Contains(got, "***") {
+				t.Errorf("address %q was not masked at all: %s", c.addr, got)
+			}
+			if !utf8.ValidString(got) {
+				t.Errorf("masking %q produced invalid UTF-8: %q", c.addr, got)
+			}
+		}
+	}
+	// what must stay readable: our masking domains, the discard domain and the envelope sender
+	got := a.maskLine("from=<alerts@platform.example> to=<x@gmail.com> orig_to=<mask1@notify.maskdomain.local>: dropped@discard.aliasbox.invalid.")
+	for _, keep := range []string{"alerts@platform.example", "mask1@notify.maskdomain.local", "dropped@discard.aliasbox.invalid"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("%q should stay readable: %s", keep, got)
+		}
+	}
+	if strings.Contains(got, "x@gmail") {
+		t.Errorf("real address left in the clear: %s", got)
+	}
+}
+
+// A role without reveal may search for complete ASCII addresses only. A non-ASCII neighbour must count as part of
+// the token, otherwise "ller@example.com" would confirm that "müller@example.com" exists.
+func TestTokenContainsTreatsNonASCIINeighboursAsPartOfTheToken(t *testing.T) {
+	cases := []struct {
+		line, term string
+		want       bool
+	}{
+		{"to=<müller@example.com>", "ller@example.com", false},
+		{"to=<müller@example.com>", "example.com", false},
+		{"to=<real1@example.com>", "real1@example.com", true},
+		{"to=<real1@example.comü>", "real1@example.com", false},
+		{"to=<名前real1@example.com>", "real1@example.com", false},
+	}
+	for _, c := range cases {
+		if got := tokenContains(c.line, c.term); got != c.want {
+			t.Errorf("tokenContains(%q, %q) = %v, want %v", c.line, c.term, got, c.want)
+		}
+	}
+}
+
+func TestMaskEmailKeepsValidUTF8(t *testing.T) {
+	for _, e := range []string{"müller@example.com", "名前@例え.jp", "a@b.c", "ñ@x.y"} {
+		if got := maskEmail(e); !utf8.ValidString(got) || !strings.Contains(got, "***@") {
+			t.Errorf("maskEmail(%q) = %q", e, got)
+		}
+	}
+}
+
+func TestQueueViewMasksNonASCIIDelayReasonsForRolesWithoutReveal(t *testing.T) {
+	a := newTestApp(t)
+	e := qEntry{QueueID: "QUEUEID0002", Recipients: []qRecipient{{Address: "ahmed@مثال.com", DelayReason: "host mx said: 450 <ahmed@مثال.com> try later"}}}
+	got := fmt.Sprint(a.queueRecipients(e, false))
+	if strings.Contains(got, "hmed") || !strings.Contains(got, "***") {
+		t.Errorf("queue view leaked a non-ASCII real address: %s", got)
+	}
+	if got := fmt.Sprint(a.queueRecipients(e, true)); !strings.Contains(got, "ahmed@مثال.com") {
+		t.Errorf("a role with reveal must still see the real address: %s", got)
 	}
 }

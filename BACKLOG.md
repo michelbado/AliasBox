@@ -22,3 +22,6 @@ Priority: P1 = before production use, P2 = soon after, P3 = nice to have.
 | B-015 | P3 | Pin Go version in `go.mod` | go.mod says `go 1.26.0` because the toolchain was auto-downloaded; decide the minimum supported version. |
 | B-016 | P3 | UI polish | CSV export of search results, alias paging inside the client dialog, bulk import page, queue filters by client. |
 | B-017 | P3 | Optional message subject / hash in the logs | Currently never logged (Postfix does not log subjects either); maybe a configurable salted hash for correlation. |
+| B-032 | P2 | Admin lockout by anyone (login throttle) | Security review: the throttle counts failures per username across all IPs, so 8 bad logins for `admin` every 15 min block the real admin. Key the lockout on username+IP, add a growing delay, and prune the in-memory map (stale keys are never removed). |
+| B-033 | P3 | Bind destination ciphertext to its row | `crypto.go` uses the constant context `"email"`; someone with database write access can copy one client's encrypted destinations onto another. Use the client id (and position) as AEAD associated data, with a migration that re-seals. |
+| B-034 | P3 | Read deadlines and line caps on the Postfix hook listeners | Socketmap/policy connections have no deadline and the policy reads unbounded lines; only local processes can reach them, so low risk. |
