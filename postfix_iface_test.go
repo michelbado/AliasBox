@@ -586,3 +586,43 @@ func componentsAsAny(in []compStatus) []any {
 	}
 	return out
 }
+
+// Regression (C-066): the envelope-sender rewrite must leave Postfix's own senders alone. The null sender
+// (looked up as the two characters ""), MAILER-DAEMON and double-bounce are not rewritten, so a notification
+// the relay refuses becomes a double bounce that Postfix discards. When they were rewritten to the bounce
+// address, every refused notification created a new one, and a relay that refused everything (exhausted quota,
+// suspended account) made 500 mails produce 360,000 bounces.
+func TestPostfixConfigDoesNotRewriteNotificationSenders(t *testing.T) {
+	postconf, err := exec.LookPath("postconf")
+	if err != nil {
+		t.Skip("postconf not installed")
+	}
+	postmap, err := exec.LookPath("postmap")
+	if err != nil {
+		t.Skip("postmap not installed")
+	}
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "main.cf"), []byte("queue_directory = "+dir+"\n"), 0o644)
+	cmd := exec.Command("bash", "deploy/postfix-config.sh", dir)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ALIASBOX_DOMAINS=mask.example.test", "ALIASBOX_HOSTNAME=mx.example.test", "ALIASBOX_ENVELOPE_FROM=bounce@example.test", "ALIASBOX_RELAY_HOST=127.0.0.1:2626", "ALIASBOX_RELAY_TLS=none"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("config script failed: %v\n%s", err, out)
+	}
+	out, _ := exec.Command(postconf, "-c", dir, "-h", "sender_canonical_maps").Output()
+	table := strings.TrimSpace(string(out))
+	if table == "" {
+		t.Fatal("sender_canonical_maps is empty")
+	}
+	for _, c := range []struct{ key, want string }{
+		{"alerts@platform.example", "bounce@example.test"}, // a platform's sender is hidden behind the bounce address
+		{"jane.doe@platform.example", "bounce@example.test"},
+		{`""`, ""}, // null sender: notifications
+		{"MAILER-DAEMON@mx.example.test", ""},
+		{"double-bounce@mx.example.test", ""},
+	} {
+		got, _ := exec.Command(postmap, "-c", dir, "-q", c.key, table).Output()
+		if strings.TrimSpace(string(got)) != c.want {
+			t.Errorf("sender %q rewritten to %q, want %q", c.key, strings.TrimSpace(string(got)), c.want)
+		}
+	}
+}

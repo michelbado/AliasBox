@@ -145,7 +145,7 @@ apply "smtpd_client_restrictions=check_policy_service inet:$POL" \
 # --- delivery: everything leaves through the relay; only the ENVELOPE sender is rewritten ---
 apply "relayhost=$RELAYHOST" \
       "sender_canonical_classes=envelope_sender" \
-      "sender_canonical_maps=regexp:{ { /./ $ALIASBOX_ENVELOPE_FROM } }" \
+      "sender_canonical_maps=regexp:{ { !/^(\"\"|MAILER-DAEMON@|double-bounce@)/ $ALIASBOX_ENVELOPE_FROM } }" \
       "smtp_tls_security_level=$RELAY_TLS" \
       "smtp_tls_CAfile=${ALIASBOX_RELAY_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}" \
       "smtp_tls_wrappermode=$WRAPPER" \
