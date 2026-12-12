@@ -127,7 +127,7 @@ func TestMetricsRequireAuthAndExposeNoClientData(t *testing.T) {
 		t.Fatalf("monitor key: %d %s", rec.Code, rec.Header().Get("Content-Type"))
 	}
 	for _, want := range []string{"aliasbox_build_info", `aliasbox_mail_events_total{action="mail.relayed"} 1`, "aliasbox_socketmap_lookup_seconds_bucket", "aliasbox_policy_decision_seconds_count",
-		`aliasbox_disk_free_bytes{dir="data"}`, `aliasbox_disk_free_bytes{dir="log"}`, "aliasbox_db_size_bytes", "aliasbox_goroutines", "aliasbox_queue_up", "aliasbox_clients 1", "aliasbox_http_requests_total"} {
+		`aliasbox_disk_free_bytes{dir="data"}`, `aliasbox_disk_free_bytes{dir="log"}`, "aliasbox_db_size_bytes", "aliasbox_goroutines", "aliasbox_queue_up", "aliasbox_clients 1", "aliasbox_http_requests_total", "aliasbox_audit_events_suppressed_total"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("/metrics is missing %q", want)
 		}

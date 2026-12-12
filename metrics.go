@@ -20,15 +20,16 @@ var metrics Metrics
 var startedAt = time.Now()
 
 type Metrics struct {
-	http          [6]atomic.Int64 // index = status/100 (1..5), 0 = other
-	accessDropped atomic.Int64
-	actDropped    atomic.Int64
-	auditFailures atomic.Int64
-	loginFailed   atomic.Int64
-	mapLat        Hist // socketmap lookups (Postfix -> alias -> destinations)
-	mapErrors     atomic.Int64
-	polLat        Hist // policy decisions
-	polErrors     atomic.Int64
+	http            [6]atomic.Int64 // index = status/100 (1..5), 0 = other
+	accessDropped   atomic.Int64
+	actDropped      atomic.Int64
+	auditFailures   atomic.Int64
+	auditSuppressed atomic.Int64 // failed/blocked logins not written to the audit because of the flood limit
+	loginFailed     atomic.Int64
+	mapLat          Hist // socketmap lookups (Postfix -> alias -> destinations)
+	mapErrors       atomic.Int64
+	polLat          Hist // policy decisions
+	polErrors       atomic.Int64
 }
 
 func (m *Metrics) countHTTP(status int) {
@@ -198,6 +199,8 @@ func (a *App) metricsHandler(w http.ResponseWriter, r *http.Request, pr *Princip
 	p.head("aliasbox_log_dropped_total", "counter", "Log lines dropped because the writer could not keep up.")
 	p.sample("aliasbox_log_dropped_total", metrics.actDropped.Load(), "log", "activity")
 	p.sample("aliasbox_log_dropped_total", metrics.accessDropped.Load(), "log", "access")
+	p.head("aliasbox_audit_events_suppressed_total", "counter", "Failed or blocked logins not written to the audit chain because of the per-address and global limits.")
+	p.sample("aliasbox_audit_events_suppressed_total", metrics.auditSuppressed.Load())
 	p.head("aliasbox_audit_write_failures_total", "counter", "Failed attempts to write the admin audit chain (retried).")
 	p.sample("aliasbox_audit_write_failures_total", metrics.auditFailures.Load())
 

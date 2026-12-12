@@ -112,7 +112,7 @@ everywhere, including log search and the queue view, and can search logs only by
 | **Activity log** | Every policy decision: IP, source, sender, mask, client ref, queue id, size, reason (`mail.received`, `mail.rejected_*`, `mail.ignored_*`) | New file per UTC day | same | same |
 | **Access log** | Every HTTP request: time, IP, user/key, method, path, status, ms, bytes. Never query strings, headers, cookies or bodies. | New file per UTC day | same | same |
 | **Service log** | Errors, 5xx lines, start/stop | journald | journald | journald settings |
-| **Admin audit** | Logins and failures, every change, denied requests, log searches, reveals. SHA-256 hash chain, tamper check in the UI | **none** (SQLite) | no | **never** (archive policy is B-006) |
+| **Admin audit** | Logins and failures, every change, denied requests, log searches, reveals. SHA-256 hash chain, tamper check in the UI. Failed/blocked logins are rate-limited in the audit (5 rows per address per 10 min, 100 per minute overall; the rest is counted and summarised in one `auth.failures_suppressed` row) so unauthenticated callers cannot grow it | **none** (SQLite) | no | **never** (archive policy is B-006) |
 | Database | | none | no | never |
 
 `ALIASBOX_RETAIN_DAYS` (default **90**) is also the furthest back a search may go. `ALIASBOX_COMPRESS_AFTER_DAYS` (default **3**):

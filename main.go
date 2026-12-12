@@ -26,6 +26,7 @@ type App struct {
 	act   *ActLog
 	acc   *AccessLog
 
+	authAudit auditLimiter // caps audit rows caused by unauthenticated login failures
 	hc        healthCache
 	healthTTL time.Duration // 0 = no caching (tests)
 	cnt       *Counters

@@ -69,8 +69,10 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-func readJSON(r *http.Request, v any) error {
-	d := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+func readJSON(r *http.Request, v any) error { return readJSONMax(r, v, 1<<20) }
+
+func readJSONMax(r *http.Request, v any, max int64) error {
+	d := json.NewDecoder(http.MaxBytesReader(nil, r.Body, max))
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
 		return bad("invalid JSON: " + err.Error())

@@ -83,13 +83,14 @@ func checkPassword(pw string) error {
 
 func (a *App) login(w http.ResponseWriter, r *http.Request, _ *Principal) (any, error) {
 	var in struct{ Username, Password string }
-	if err := readJSON(r, &in); err != nil {
+	if err := readJSONMax(r, &in, 8<<10); err != nil { // a login body is tiny; refuse anything big before it is parsed
 		return nil, err
 	}
+	in.Username = shortName(in.Username) // valid usernames are <= 64 bytes; never store or keep more of attacker text
 	ip := a.clientIP(r)
 	k1, k2 := "ip|"+ip, "u|"+strings.ToLower(in.Username)
 	if a.lg.blocked(k1) || a.lg.blocked(k2) {
-		a.audit.Log(Event{Kind: "admin", Actor: in.Username, IP: ip, Action: "auth.login_blocked", Object: in.Username})
+		a.auditUnauth(Event{Kind: "admin", Actor: in.Username, IP: ip, Action: "auth.login_blocked", Object: in.Username})
 		return nil, &apiErr{429, "too many failed attempts, try again later"}
 	}
 	var id int64
@@ -103,7 +104,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request, _ *Principal) (any, 
 		a.lg.fail(k1)
 		a.lg.fail(k2)
 		metrics.loginFailed.Add(1)
-		a.audit.Log(Event{Kind: "admin", Actor: in.Username, IP: ip, Action: "auth.login_failed", Object: in.Username})
+		a.auditUnauth(Event{Kind: "admin", Actor: in.Username, IP: ip, Action: "auth.login_failed", Object: in.Username})
 		return nil, &apiErr{401, "invalid credentials"}
 	}
 	tok := randSecret(48)
