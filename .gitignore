@@ -2,3 +2,6 @@ aliasbox
 data/
 *.db
 master.key
+
+# local secrets (relay credentials etc.): never committed
+secrets/
