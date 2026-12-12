@@ -19,7 +19,7 @@ def sh(*a, **k): return subprocess.run(a, capture_output=True, text=True, **k)
 env = dict(os.environ, ALIASBOX_DOMAINS="notify.maskdomain.local,alt.maskdomain.local", ALIASBOX_HOSTNAME="mx.test.local",
            ALIASBOX_ENVELOPE_FROM="bounce@example.test", ALIASBOX_RELAY_HOST=f"127.0.0.1:{RELAY}", ALIASBOX_RELAY_TLS="none",
            ALIASBOX_MAIL_LOG=f"{P}/log/mail.log", ALIASBOX_DATA=f"{P}/ab/data", ALIASBOX_LOG_DIR=f"{P}/ab/log",
-           ALIASBOX_COOKIE_SECURE="false", ALIASBOX_POSTFIX_CONFIG_DIR=f"{P}/etc", ALIASBOX_HTTP_ADDR=f"127.0.0.1:{HTTP}")
+           ALIASBOX_COOKIE_SECURE="false", ALIASBOX_SMTP_CHECK=f"127.0.0.1:{SMTP}", ALIASBOX_POSTFIX_CONFIG_DIR=f"{P}/etc", ALIASBOX_HTTP_ADDR=f"127.0.0.1:{HTTP}")
 
 def start_relay():
     f = open(f"{P}/relay.log", "a")
@@ -136,6 +136,24 @@ try:
     check("relay down: mail waits in the Postfix queue", wait(lambda: sum(api("GET", "/queue")[1].get("counts", {}).values()) >= 2, 20), api("GET", "/queue")[1].get("counts"))
     code, q = api("GET", "/queue?q=only.one@example.org")
     check("queue view lists the waiting message with its recipient and reason", code == 200 and len(q["items"]) >= 2 and q["items"][0]["recipients"][0]["address"] == "only.one@example.org", q)
+    # --- health and metrics while the relay is down (real Postfix)
+    def raw(path, bearer=None):
+        rq = urllib.request.Request(f"http://127.0.0.1:{HTTP}{path}", headers={"Authorization": "Bearer " + bearer} if bearer else {})
+        try:
+            with urllib.request.urlopen(rq, timeout=30) as r: return r.status, r.read().decode()
+        except urllib.error.HTTPError as e: return e.code, e.read().decode()
+    check("public /healthz says only ok:true", raw("/healthz") == (200, '{"ok":true}\n'), raw("/healthz"))
+    check("/metrics refuses anonymous requests", raw("/metrics")[0] == 401)
+    code, hd = api("GET", "/health")
+    comps = {c["name"]: c for c in hd.get("components", [])}
+    check("health detail: Postfix SMTP port, socketmap and policy are up", code == 200 and all(comps.get(n, {}).get("status") == "ok" for n in ("postfix_smtp", "socketmap", "policy", "database")), comps)
+    check("health detail sees the waiting queue", "queued" in comps.get("postfix_queue", {}).get("detail", "") and comps["postfix_queue"]["status"] in ("ok", "warn"), comps.get("postfix_queue"))
+    code, mk = api("POST", "/apikeys", {"name": "prometheus", "role": "monitor"})
+    mcode, mtxt = raw("/metrics", mk.get("key"))
+    check("monitor API key reads /metrics with queue depth from real Postfix", mcode == 200 and 'aliasbox_queue_up 1' in mtxt and any(l.startswith('aliasbox_queue_messages{queue="deferred"}') and int(l.split()[-1]) >= 1 for l in mtxt.splitlines()), mtxt[:300])
+    check("metrics show lookups, policy decisions and mail events", "aliasbox_socketmap_lookup_seconds_count" in mtxt and 'aliasbox_mail_events_total{action="mail.received"}' in mtxt)
+    check("monitor key cannot read client data", raw("/api/v1/clients", mk.get("key"))[0] == 403)
+    check("access log recorded the API calls with status codes", wait(lambda: '"path":"/api/v1/health","status":200' in open(f"{P}/ab/log/access-" + time.strftime("%Y-%m-%d", time.gmtime()) + ".jsonl").read(), 5))
     code, d = api("PATCH", f"/clients/{c2['id']}", {"disabled": True})
     time.sleep(1)
     left = api("GET", "/queue?q=only.one@example.org")[1]["items"]

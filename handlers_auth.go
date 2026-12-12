@@ -12,12 +12,7 @@ import (
 )
 
 func (a *App) registerRoutes(m *http.ServeMux) {
-	m.HandleFunc("GET /healthz", a.route("-", func(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {
-		if err := a.db.r.Ping(); err != nil {
-			return nil, err
-		}
-		return map[string]bool{"ok": true}, nil
-	}))
+	m.HandleFunc("GET /healthz", a.route("-", a.healthz))
 	m.HandleFunc("GET /metrics", a.route("metrics:read", a.metricsHandler))
 	const v = "/api/v1"
 	m.HandleFunc("POST "+v+"/auth/login", a.route("-", a.login))
@@ -26,6 +21,7 @@ func (a *App) registerRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET "+v+"/session", a.route("-", a.session))
 	m.HandleFunc("POST "+v+"/me/password", a.route("", a.changePassword))
 
+	m.HandleFunc("GET "+v+"/health", a.route("health:read", a.healthDetailHandler))
 	m.HandleFunc("GET "+v+"/stats", a.route("stats:read", a.stats))
 
 	m.HandleFunc("GET "+v+"/clients", a.route("clients:read", a.listClients))

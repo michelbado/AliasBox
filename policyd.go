@@ -20,6 +20,9 @@ func (a *App) policyDecide(at map[string]string) string {
 	src := a.src.ByIP(ip)
 	ev := ActEvent{IP: ipStr, Sender: at["sender"], QueueID: at["queue_id"]}
 	if src == nil {
+		if at["protocol_state"] == "CONNECT" && ip != nil && ip.IsLoopback() {
+			return "550 5.7.1 Client host not authorized" // our own health probe (TCP connect to port 25): not worth a log line
+		}
 		ev.Action = "mail.rejected_unauthorized"
 		ev.Alias = strings.ToLower(at["recipient"])
 		a.act.Log(ev)

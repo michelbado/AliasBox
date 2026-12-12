@@ -98,6 +98,14 @@ func (a *App) dbSize() int64 {
 	return n
 }
 
+func goroutines() int { return runtime.NumGoroutine() }
+
+func heapAlloc() uint64 {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	return ms.HeapAlloc
+}
+
 func openFDs() int {
 	ents, err := os.ReadDir("/proc/self/fd")
 	if err != nil {

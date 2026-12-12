@@ -17,6 +17,7 @@ type Config struct {
 	HTTPAddr      string
 	Hostname      string
 	Domains       []string // masking domains (Postfix virtual_alias_domains)
+	SMTPCheck     string   // where the health check probes Postfix's SMTP port
 	MapAddr       string   // socketmap server Postfix queries for alias -> destinations
 	PolicyAddr    string   // policy server Postfix queries for sender/recipient checks
 	LogDir        string   // AliasBox activity logs (JSONL, one file per UTC day)
@@ -67,6 +68,7 @@ func loadConfig() (*Config, error) {
 		DataDir:          env("DATA", "/var/lib/aliasbox"),
 		HTTPAddr:         env("HTTP_ADDR", "0.0.0.0:8080"),
 		Hostname:         env("HOSTNAME", "aliasbox.local"),
+		SMTPCheck:        env("SMTP_CHECK", "127.0.0.1:25"),
 		MapAddr:          env("MAP_ADDR", "127.0.0.1:9001"),
 		PolicyAddr:       env("POLICY_ADDR", "127.0.0.1:9002"),
 		LogDir:           env("LOG_DIR", "/var/log/aliasbox"),

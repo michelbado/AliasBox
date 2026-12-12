@@ -25,8 +25,11 @@ type App struct {
 	src   *Sources
 	act   *ActLog
 	acc   *AccessLog
-	cnt   *Counters
-	lg    *loginLimiter
+
+	hc        healthCache
+	healthTTL time.Duration // 0 = no caching (tests)
+	cnt       *Counters
+	lg        *loginLimiter
 }
 
 func main() {
@@ -81,6 +84,7 @@ func main() {
 		log.Fatal("ALIASBOX_DOMAINS is required (e.g. clients.example.com)")
 	}
 	a.acc = newAccessLog(cfg.LogDir)
+	a.healthTTL = 5 * time.Second
 	if err := a.bootstrapAdmin(); err != nil {
 		log.Fatalf("bootstrap: %v", err)
 	}
