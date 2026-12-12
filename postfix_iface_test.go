@@ -621,10 +621,55 @@ func TestPostfixConfigDoesNotRewriteNotificationSenders(t *testing.T) {
 		{"double-bounce@mx.example.test", ""},
 		{"MAILER-DAEMON@mx.example.test.evil.test", "bounce@example.test"}, // look-alikes are still rewritten
 		{"MAILER-DAEMON@other.test", "bounce@example.test"},
+		{"mailer-daemon@MX.example.test", ""}, // matching is case-insensitive in both tables
 	} {
 		got, _ := exec.Command(postmap, "-c", dir, "-q", c.key, table).Output()
 		if strings.TrimSpace(string(got)) != c.want {
 			t.Errorf("sender %q rewritten to %q, want %q", c.key, strings.TrimSpace(string(got)), c.want)
 		}
+	}
+}
+
+// The network-facing refusal of the reserved senders must match the same forms as the rewrite exemption
+// (case-insensitively), and unqualified senders and %/! routing tricks must not be able to reach them.
+func TestPostfixConfigReservedSendersRefusedFromNetwork(t *testing.T) {
+	postconf, err := exec.LookPath("postconf")
+	if err != nil {
+		t.Skip("postconf not installed")
+	}
+	postmap, err := exec.LookPath("postmap")
+	if err != nil {
+		t.Skip("postmap not installed")
+	}
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "main.cf"), []byte("queue_directory = "+dir+"\n"), 0o644)
+	cmd := exec.Command("bash", "deploy/postfix-config.sh", dir)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ALIASBOX_DOMAINS=mask.example.test", "ALIASBOX_HOSTNAME=mx.example.test", "ALIASBOX_ENVELOPE_FROM=bounce@example.test", "ALIASBOX_RELAY_HOST=127.0.0.1:2626", "ALIASBOX_RELAY_TLS=none"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("config script failed: %v\n%s", err, out)
+	}
+	get := func(k string) string {
+		o, _ := exec.Command(postconf, "-c", dir, "-xh", k).Output()
+		return strings.TrimSpace(string(o))
+	}
+	for k, want := range map[string]string{"allow_percent_hack": "no", "swap_bangpath": "no"} {
+		if got := get(k); got != want {
+			t.Errorf("%s = %q, want %q", k, got, want)
+		}
+	}
+	restr := get("smtpd_sender_restrictions")
+	if !strings.Contains(restr, "reject_non_fqdn_sender") {
+		t.Errorf("unqualified senders are not refused: %s", restr)
+	}
+	table := restr[strings.Index(restr, "regexp:"):]
+	table = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(table), ","))
+	for _, k := range []string{"MAILER-DAEMON@mx.example.test", "mailer-daemon@MX.example.test", "Double-Bounce@mx.example.test"} {
+		got, _ := exec.Command(postmap, "-c", dir, "-q", k, table).Output()
+		if !strings.HasPrefix(strings.TrimSpace(string(got)), "REJECT") {
+			t.Errorf("sender %q is not refused from the network: %q", k, got)
+		}
+	}
+	if got, _ := exec.Command(postmap, "-c", dir, "-q", "alerts@platform.example", table).Output(); strings.TrimSpace(string(got)) != "" {
+		t.Errorf("an ordinary sender is refused: %q", got)
 	}
 }

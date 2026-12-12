@@ -150,7 +150,8 @@ HOST_RE=$(printf '%s' "$ALIASBOX_HOSTNAME" | sed 's/[.]/\\./g')
 apply "relayhost=$RELAYHOST" \
       "sender_canonical_classes=envelope_sender" \
       "sender_canonical_maps=regexp:{ { !/^(\"\"|(MAILER-DAEMON|double-bounce)@$HOST_RE)\$\$/ $ALIASBOX_ENVELOPE_FROM } }" \
-      "smtpd_sender_restrictions=check_sender_access regexp:{ { /^(MAILER-DAEMON|double-bounce)@$HOST_RE\$\$/i REJECT 5.7.1 reserved sender } }" \
+      "smtpd_sender_restrictions=reject_non_fqdn_sender, check_sender_access regexp:{ { /^(MAILER-DAEMON|double-bounce)@$HOST_RE\$\$/ REJECT 5.7.1 reserved sender } }" \
+      "allow_percent_hack=no" "swap_bangpath=no" \
       "smtp_tls_security_level=$RELAY_TLS" \
       "smtp_tls_CAfile=${ALIASBOX_RELAY_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}" \
       "smtp_tls_wrappermode=$WRAPPER" \
