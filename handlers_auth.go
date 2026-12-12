@@ -18,6 +18,7 @@ func (a *App) registerRoutes(m *http.ServeMux) {
 		}
 		return map[string]bool{"ok": true}, nil
 	}))
+	m.HandleFunc("GET /metrics", a.route("metrics:read", a.metricsHandler))
 	const v = "/api/v1"
 	m.HandleFunc("POST "+v+"/auth/login", a.route("-", a.login))
 	m.HandleFunc("POST "+v+"/auth/logout", a.route("", a.logout))
@@ -105,6 +106,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request, _ *Principal) (any, 
 	if err != nil || disabled == 1 || bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil {
 		a.lg.fail(k1)
 		a.lg.fail(k2)
+		metrics.loginFailed.Add(1)
 		a.audit.Log(Event{Kind: "admin", Actor: in.Username, IP: ip, Action: "auth.login_failed", Object: in.Username})
 		return nil, &apiErr{401, "invalid credentials"}
 	}

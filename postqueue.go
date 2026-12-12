@@ -91,27 +91,55 @@ func (a *App) walkQueue(ctx context.Context, fn func(qEntry) bool) error {
 	return nil
 }
 
+type queueSnap struct {
+	Counts map[string]int
+	Oldest int64 // arrival time (unix) of the oldest queued message, 0 if the queue is empty
+}
+
+// oldestAge in seconds (0 if the queue is empty).
+func (q queueSnap) oldestAge() int64 {
+	if q.Oldest == 0 {
+		return 0
+	}
+	if d := time.Now().Unix() - q.Oldest; d > 0 {
+		return d
+	}
+	return 0
+}
+
 var (
 	qcMu    sync.Mutex
 	qcAt    time.Time
-	qcCache map[string]int
+	qcCache *queueSnap
 )
 
-// queueCounts = messages per queue (active/deferred/hold/incoming); cached because it walks the whole queue.
-func (a *App) queueCounts() (map[string]int, error) {
+// queueSnapshot = messages per queue and the age of the oldest one; cached because it walks the whole queue.
+func (a *App) queueSnapshot() (queueSnap, error) {
 	qcMu.Lock()
 	defer qcMu.Unlock()
 	if qcCache != nil && time.Since(qcAt) < 20*time.Second {
-		return qcCache, nil
+		return *qcCache, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	m := map[string]int{}
-	if err := a.walkQueue(ctx, func(e qEntry) bool { m[e.QueueName]++; return true }); err != nil {
-		return nil, err
+	s := queueSnap{Counts: map[string]int{}}
+	if err := a.walkQueue(ctx, func(e qEntry) bool {
+		s.Counts[e.QueueName]++
+		if e.ArrivalTime > 0 && (s.Oldest == 0 || e.ArrivalTime < s.Oldest) {
+			s.Oldest = e.ArrivalTime
+		}
+		return true
+	}); err != nil {
+		return queueSnap{}, err
 	}
-	qcCache, qcAt = m, time.Now()
-	return m, nil
+	qcCache, qcAt = &s, time.Now()
+	return s, nil
+}
+
+// queueCounts = messages per queue (active/deferred/hold/incoming).
+func (a *App) queueCounts() (map[string]int, error) {
+	s, err := a.queueSnapshot()
+	return s.Counts, err
 }
 
 func (a *App) listQueue(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {

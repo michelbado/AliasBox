@@ -47,6 +47,9 @@ Speed (4 cores, synthetic Postfix log of ~1 GB/day ≈ 1.3 M mails/day ≈ 54 k 
 
 - **Access log**: every HTTP request → `LOG_DIR/access-YYYY-MM-DD.jsonl` (time, client IP, signed-in user or API key, method, path, status, duration, bytes). It never contains query strings, headers, cookies or bodies (search terms and addresses travel there). Responses with status 5xx are also written to the service log (journald). Retention and compression follow `ALIASBOX_RETAIN_DAYS` / `ALIASBOX_COMPRESS_AFTER_DAYS`, like the activity logs.
 
+- **`GET /metrics`** (Prometheus text format) is **not public**: it needs an API key or session with permission `metrics:read`. Create an API key with role **`monitor`** (key-only role: it can read `/metrics` and the health check and nothing else, no client data) and give it to Prometheus as a bearer token (`authorization: { credentials: abk_… }`). It exposes counts, latencies and sizes only; never addresses, client refs or paths. Metrics: mail events by action, socketmap and policy latency histograms and error counts, queue depth by queue and age of the oldest message, relay failure ratio (last hour), DB size, disk free/total for the data and log directories, goroutines, memory, open file descriptors, HTTP responses by status class, dropped log lines, audit write failures, failed logins.
+  The queue figures come from `postqueue -j`, cached for 20 s, so scraping more often does not walk the queue more often.
+
 ## Security / privacy
 
 * Real destination addresses are AES-256-GCM encrypted in the database (key derived from `DATA/master.key` or `ALIASBOX_MASTER_KEY` — **back it up separately**). Postfix itself necessarily logs and queues real addresses in clear text; protect the disks (full-disk encryption) and the log directory (mode 0640/2770, group `aliasbox`).

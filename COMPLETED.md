@@ -43,6 +43,7 @@ Go tests: `go test ./...` (named below). `E2E` = `sudo python3 tools/pftest/e2e.
 | Date | ID | Item | Regression test |
 |------|----|------|-----------------|
 | 2026-12-12 | C-047 | HTTP access log: `LOG_DIR/access-YYYY-MM-DD.jsonl` (ip, actor, method, path, status, ms, bytes; never the query string, headers or bodies); 5xx also go to the service log; compressed/expired like the activity logs | Go: `TestAccessLogRecordsStatusActorAndNeverTheQuery`, `TestAccessLogFilesAreCompressedAndExpiredLikeActivityLogs` |
+| 2026-12-12 | C-048 | `GET /metrics` (Prometheus text): mail events, socketmap and policy latency histograms, error counts, queue depth and oldest-message age, relay failure ratio, DB size, disk free for data/log, goroutines, memory, open fds, HTTP status classes. **Authenticated**: needs permission `metrics:read` (superadmin, or a new key-only `monitor` role that sees nothing else); no addresses, refs or paths in the output | Go: `TestMetricsRequireAuthAndExposeNoClientData`, `TestHistogramBucketsAreCumulative` |
 
 ## Superseded by the Postfix migration
 

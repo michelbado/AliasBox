@@ -50,7 +50,7 @@ func (a *App) createUser(w http.ResponseWriter, r *http.Request, p *Principal) (
 	if !validName(in.Username) {
 		return nil, bad("username: 3-64 chars of letters, digits . _ - @")
 	}
-	if !validRole(in.Role) || in.Role == "integration" {
+	if !validRole(in.Role) || in.Role == "integration" || in.Role == "monitor" {
 		return nil, bad("role must be superadmin, admin or auditor")
 	}
 	if err := checkPassword(in.Password); err != nil {
@@ -101,7 +101,7 @@ func (a *App) patchUser(w http.ResponseWriter, r *http.Request, p *Principal) (a
 		return nil, conflict("you cannot disable yourself")
 	}
 	if in.Role != nil {
-		if !validRole(*in.Role) || *in.Role == "integration" {
+		if !validRole(*in.Role) || *in.Role == "integration" || *in.Role == "monitor" {
 			return nil, bad("invalid role")
 		}
 		a.db.w.Exec(`UPDATE users SET role=? WHERE id=?`, *in.Role, id)

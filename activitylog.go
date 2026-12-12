@@ -54,6 +54,7 @@ func (l *ActLog) Log(e ActEvent) {
 	select {
 	case l.ch <- e:
 	default:
+		metrics.actDropped.Add(1)
 		log.Printf("activity log buffer full, dropping %s", e.Action) // never block the mail path
 	}
 }
@@ -272,11 +273,25 @@ func scanFile(path string, fn func(string) bool) error {
 // ---------- hourly counters for the dashboard ----------
 
 type Counters struct {
-	mu sync.Mutex
-	m  map[int64]map[string]int64 // hour start (unix) -> action -> count
+	mu  sync.Mutex
+	m   map[int64]map[string]int64 // hour start (unix) -> action -> count
+	tot map[string]int64           // since process start (monotonic, for /metrics)
 }
 
-func newCounters() *Counters { return &Counters{m: map[int64]map[string]int64{}} }
+func newCounters() *Counters {
+	return &Counters{m: map[int64]map[string]int64{}, tot: map[string]int64{}}
+}
+
+// Totals returns a copy of the counts since the process started.
+func (c *Counters) Totals() map[string]int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make(map[string]int64, len(c.tot))
+	for k, v := range c.tot {
+		out[k] = v
+	}
+	return out
+}
 
 func (c *Counters) Add(action string) { c.AddAt(time.Now(), action) }
 
@@ -288,6 +303,7 @@ func (c *Counters) AddAt(t time.Time, action string) {
 		c.m[h] = map[string]int64{}
 	}
 	c.m[h][action]++
+	c.tot[action]++
 	for k := range c.m {
 		if k < h-26*3600 {
 			delete(c.m, k)

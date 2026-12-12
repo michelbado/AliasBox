@@ -7,6 +7,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Postfix policy server (check_policy_service). Decides who may send and logs every decision.
@@ -89,7 +90,12 @@ func (a *App) servePolicy(ln net.Listener) {
 					}
 					continue
 				}
+				t0 := time.Now()
 				action := a.policyDecide(at)
+				metrics.polLat.Observe(time.Since(t0))
+				if strings.HasPrefix(action, "DEFER") {
+					metrics.polErrors.Add(1)
+				}
 				at = map[string]string{}
 				if _, err := io.WriteString(c, "action="+action+"\n\n"); err != nil {
 					return

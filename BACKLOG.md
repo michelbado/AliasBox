@@ -15,7 +15,7 @@ Priority: P1 = before production use, P2 = soon after, P3 = nice to have.
 | B-019 | P2 | Sender authentication beyond IP | SMTP AUTH for platforms with changing IPs (Dovecot SASL or Postfix cyrus), or TLS client certificates. Currently IP/CIDR allowlist only. |
 | B-027 | P2 | Abuse limits per source | Postfix anvil limits (`smtpd_client_message_rate_limit`, connection limits) driven from Sources; alerting on spikes and on rejected/unauthorized floods. |
 | B-008 | P2 | 2FA (TOTP) for UI users | Mandatory for superadmin/admin. |
-| B-010 | P2 | Metrics endpoint (Prometheus) and alerting | Queue size/age, deferred count, policy/map latency, relay error rate, log-disk usage. |
+| B-010 | P2 | Alerting on health/metrics thresholds | `/metrics` exists (C-048); add notification (e-mail/webhook) when disk is low, the queue ages, relay failures climb or a component is down. Until then use Prometheus alert rules on `/metrics`. |
 | B-025 | P2 | Disabling a single alias does not cancel queued mail | Client disable/delete cancels queued mail; for one alias among several the queue no longer knows which alias a recipient came from. Documented behaviour; fix would need `orig_to` from the queue file. |
 | B-006 | P3 | Retention for the admin audit log | Admin audit stays in SQLite (small). Define archive/legal-hold policy; chain must survive archiving (anchor hash). Mail logs: `ALIASBOX_RETAIN_DAYS`. |
 | B-011 | P3 | Optional direct delivery with DKIM/SPF/DMARC | Per-domain DKIM keys, only if sending without the relay. |

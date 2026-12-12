@@ -104,6 +104,7 @@ func (a *Auditor) flush(batch []Event) {
 			a.last = last
 			break
 		}
+		metrics.auditFailures.Add(1)
 		log.Printf("audit write failed (attempt %d): %v", attempt+1, err)
 		time.Sleep(time.Second)
 	}

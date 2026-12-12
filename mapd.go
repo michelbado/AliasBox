@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Postfix socketmap server: virtual_alias_maps = socketmap:inet:127.0.0.1:9001:alias
@@ -85,7 +86,13 @@ func (a *App) serveMap(ln net.Listener) {
 				if err != nil {
 					return
 				}
-				if _, err := io.WriteString(c, netstring(a.mapReply(req))); err != nil {
+				t0 := time.Now()
+				rep := a.mapReply(req)
+				metrics.mapLat.Observe(time.Since(t0))
+				if strings.HasPrefix(rep, "TEMP") {
+					metrics.mapErrors.Add(1)
+				}
+				if _, err := io.WriteString(c, netstring(rep)); err != nil {
 					return
 				}
 			}

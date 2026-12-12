@@ -304,7 +304,7 @@ async function sources(main) {
 
 async function keys(main) {
   const box = h('div'), card = h('div', { class: 'card' });
-  const n = h('input'), role = h('select', {}, ['integration', 'admin', 'auditor', 'superadmin'].map(r => h('option', {}, r)));
+  const n = h('input'), role = h('select', {}, ['integration', 'monitor', 'admin', 'auditor', 'superadmin'].map(r => h('option', {}, r)));
   async function load() {
     const d = await api('GET', '/apikeys');
     card.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Role', 'Last used', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, d.items.map(x => h('tr', {},
