@@ -385,6 +385,9 @@ func (a *App) patchAlias(w http.ResponseWriter, r *http.Request, p *Principal) (
 	if in.Disabled != nil && *in.Disabled != dis {
 		a.db.w.Exec(`UPDATE aliases SET disabled=?, updated_at=? WHERE id=?`, *in.Disabled, time.Now().Unix(), id)
 		changes["disabled"] = *in.Disabled
+		if *in.Disabled { // mail already waiting in the queue for this masked address is cancelled too
+			changes["queue"] = a.cancelForAlias(addr, a.emailsOf(cid))
+		}
 		action = map[bool]string{true: "alias.disable", false: "alias.enable"}[*in.Disabled]
 	}
 	a.adm(p, action, addr, changes)
@@ -396,11 +399,12 @@ func (a *App) deleteAlias(w http.ResponseWriter, r *http.Request, p *Principal) 
 	if err != nil {
 		return nil, err
 	}
-	addr, _, _, ref, err := a.aliasByID(id)
+	addr, cid, _, ref, err := a.aliasByID(id)
 	if err != nil {
 		return nil, err
 	}
+	qres := a.cancelForAlias(addr, a.emailsOf(cid))
 	a.db.w.Exec(`DELETE FROM aliases WHERE id=?`, id)
-	a.adm(p, "alias.delete", addr, map[string]any{"client": ref})
+	a.adm(p, "alias.delete", addr, map[string]any{"client": ref, "queue": qres})
 	return map[string]bool{"ok": true}, nil
 }

@@ -36,7 +36,7 @@ SMTP relay of your choice (SMTP2GO, Brevo, Amazon SES, Mailgun, your own smartho
 | **ripgrep** (`rg`) | Fast log search over 60+ days; a built-in Go scanner is the fallback. | spawned by AliasBox |
 | **SMTP relay** (SMTP2GO, Brevo, Amazon SES, Mailgun, ...) | Delivers to the real inboxes. Any provider that accepts authenticated SMTP submission works. | external |
 | **systemd timer** `aliasbox-logs.timer` | Runs `postfix logrotate` daily at 00:00:05. | systemd |
-| **sudo rule** `/etc/sudoers.d/aliasbox` + helper `/usr/local/sbin/aliasbox-queue` | The service user may run only that root-owned helper through sudo. The helper accepts exactly five forms (`list`, `retry <id>`, `delete <id>`, `delete-stdin`, `reload-postfix`), validates every argument and then runs `postqueue -j`, `postqueue -i <id>`, `postsuper -d <id>`, `postsuper -d -` or `postfix reload` (used after a certificate is replaced from the UI). No other option (for example `-c`) can reach Postfix's root-run tools. | sudo |
+| **sudo rule** `/etc/sudoers.d/aliasbox` + helper `/usr/local/sbin/aliasbox-queue` | The service user may run only that root-owned helper through sudo. The helper accepts exactly six forms (`list`, `retry <id>`, `delete <id>`, `delete-stdin`, `recipients <id>`, `reload-postfix`), validates every argument and then runs `postqueue -j`, `postqueue -i <id>`, `postsuper -d <id>`, `postsuper -d -` or `postfix reload` (used after a certificate is replaced from the UI). No other option (for example `-c`) can reach Postfix's root-run tools. | sudo |
 
 AliasBox is **not** an open relay: only configured source IPs may send, only to configured masking domains.
 
@@ -59,7 +59,7 @@ Only the envelope sender is rewritten (to `ALIASBOX_ENVELOPE_FROM`); headers are
 
 **Administration**: web UI and REST API for clients, masked addresses, destinations, users, allowed sender IPs (*Sources*), API keys.
 Search plus paging instead of listing (1M+ rows stay at 1-100 ms); bulk import of up to 5,000 clients per call.
-Disabling or deleting a client also deletes queued mail addressed only to them.
+Disabling or deleting a client also deletes queued mail addressed only to them. Disabling or deleting **one masked address** deletes the queued messages that came in only through it (Postfix remembers the original address in the queue file; the helper verb `recipients <id>` reads just those envelope lines, never the message). Messages that also carry another alias or client stay.
 
 **Queue**: view, retry and cancel messages in the Postfix queue from the UI/API.
 
@@ -316,5 +316,4 @@ Not covered by these numbers: a sustained run through a real relay, TLS on inbou
 Built and tested (Go tests, a real-Postfix end-to-end run with a fake relay including 3,000 messages at about 1.8 M/hour, and a browser run of the UI).
 **Not yet done**: delivery to real inboxes with a production relay account (B-043; the relay itself was tested with a sandbox account), run the install script / systemd units / sudo rule on a clean host (B-020),
 hour-long throughput test (B-005), crash/restart tests (B-004). Known limits: sender authentication is by IP only, no 2FA, no bounce/DSN
-processing, a 60-day search at sustained full volume takes minutes without a token index (B-018), disabling a single alias does not cancel
-already queued mail (B-025), log files are not tamper-evident (B-023).
+processing, a 60-day search at sustained full volume takes minutes without a token index (B-018), log files are not tamper-evident (B-023).

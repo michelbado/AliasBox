@@ -48,6 +48,8 @@ func helperArgs(prog string, args []string) ([]string, bool) {
 		return []string{"retry", args[1]}, true
 	case prog == "postfix" && len(args) == 1 && args[0] == "reload":
 		return []string{"reload-postfix"}, true
+	case prog == "postcat" && len(args) == 2 && args[0] == "-q" && queueIDRe.MatchString(args[1]):
+		return []string{"recipients", args[1]}, true
 	case prog == "postsuper" && len(args) == 2 && args[0] == "-d" && args[1] == "-":
 		return []string{"delete-stdin"}, true
 	case prog == "postsuper" && len(args) == 2 && args[0] == "-d" && queueIDRe.MatchString(args[1]):
@@ -293,13 +295,128 @@ func (a *App) cancelQueuedFor(emails []string) (deleted, shared int, err error) 
 	if len(ids) == 0 {
 		return 0, shared, nil
 	}
+	if err := a.deleteQueueIDs(ctx, ids); err != nil {
+		return 0, shared, err
+	}
+	return len(ids), shared, nil
+}
+
+// deleteQueueIDs removes messages from the Postfix queue (postsuper -d, ids on stdin).
+func (a *App) deleteQueueIDs(ctx context.Context, ids []string) error {
 	cmd := a.pfCmd(ctx, "postsuper", "-d", "-")
 	cmd.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
 	if out, e := cmd.CombinedOutput(); e != nil {
-		return 0, shared, errors.New("postsuper: " + strings.TrimSpace(string(out)))
+		return errors.New("postsuper: " + strings.TrimSpace(string(out)))
 	}
 	qcMu.Lock()
 	qcCache = nil
 	qcMu.Unlock()
-	return len(ids), shared, nil
+	return nil
+}
+
+// qRcpt is one recipient of a queued message together with the address the platform wrote (the masked alias).
+type qRcpt struct{ Orig, Addr string }
+
+// queueFileRecipients reads the envelope recipients of one queued message from its queue file (postcat). Only the
+// original_recipient / recipient records are used; the message itself is never read: through the sudo helper the output is
+// cut before the message contents, and without sudo reading stops at the same place.
+func (a *App) queueFileRecipients(ctx context.Context, id string) ([]qRcpt, error) {
+	if !queueIDRe.MatchString(id) {
+		return nil, errors.New("bad queue id")
+	}
+	cmd := a.pfCmd(ctx, "postcat", "-q", id)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	var res []qRcpt
+	orig := ""
+	sc := bufio.NewScanner(out)
+	sc.Buffer(make([]byte, 64*1024), 1<<20)
+	for sc.Scan() {
+		l := sc.Text()
+		switch {
+		case strings.HasPrefix(l, "*** MESSAGE CONTENTS"):
+			cmd.Process.Kill() // nothing after this point is needed, or wanted
+			cmd.Wait()
+			return res, nil
+		case strings.HasPrefix(l, "original_recipient: "):
+			orig = strings.TrimPrefix(l, "original_recipient: ")
+		case strings.HasPrefix(l, "recipient: "):
+			res = append(res, qRcpt{Orig: orig, Addr: strings.TrimPrefix(l, "recipient: ")})
+			orig = ""
+		}
+	}
+	if err := cmd.Wait(); err != nil && ctx.Err() == nil && len(res) == 0 {
+		return nil, err
+	}
+	return res, nil
+}
+
+// cancelQueuedForAlias is used when ONE masked address is disabled or deleted. Queued mail for it is removed if every recipient
+// of the message was reached through that alias (the queue file remembers the address the platform used); messages that also
+// carry the client's other aliases or other clients stay (shared); messages whose queue file does not say (unknown) also stay.
+// The client's real addresses only narrow the search: postqueue lists them, the queue file says which alias they came from.
+func (a *App) cancelQueuedForAlias(alias string, emails []string) (deleted, shared, unknown int, err error) {
+	if len(emails) == 0 || alias == "" {
+		return 0, 0, 0, nil
+	}
+	set := map[string]bool{}
+	for _, e := range emails {
+		set[strings.ToLower(e)] = true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	var cand []string
+	err = a.walkQueue(ctx, func(e qEntry) bool {
+		for _, rc := range e.Recipients {
+			if set[strings.ToLower(rc.Address)] && queueIDRe.MatchString(e.QueueID) {
+				cand = append(cand, e.QueueID)
+				break
+			}
+		}
+		return len(cand) < 50000
+	})
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	var ids []string
+	for _, id := range cand {
+		rs, e := a.queueFileRecipients(ctx, id)
+		if e != nil || len(rs) == 0 {
+			unknown++ // delivered or removed in the meantime, or not readable: leave it alone
+			continue
+		}
+		match := 0
+		for _, r := range rs {
+			if strings.EqualFold(r.Orig, alias) {
+				match++
+			}
+		}
+		switch {
+		case match == len(rs):
+			ids = append(ids, id)
+		case match > 0:
+			shared++
+		}
+	}
+	if len(ids) > 0 {
+		if err := a.deleteQueueIDs(ctx, ids); err != nil {
+			return 0, shared, unknown, err
+		}
+	}
+	return len(ids), shared, unknown, nil
+}
+
+// cancelForAlias reports what happened for the audit entry.
+func (a *App) cancelForAlias(alias string, emails []string) map[string]any {
+	del, shared, unknown, err := a.cancelQueuedForAlias(alias, emails)
+	out := map[string]any{"cancelled": del, "left_shared": shared, "left_unknown": unknown}
+	if err != nil {
+		out["error"] = err.Error()
+	}
+	return out
 }

@@ -281,6 +281,23 @@ try:
     check("disabling a client cancels queued mail addressed ONLY to them", len(left) == 1, [i["queue_id"] for i in left])
     check("mail shared with another client is left alone", len(left) == 1 and len(left[0]["recipients"]) == 2)
     check("cancel result is reported in the audit log", any('"cancelled":1' in json.dumps(i["detail"]).replace(" ", "") for i in api("GET", "/audit?action=client.disable")[1]["items"]))
+    # --- B-025: disabling ONE masked address cancels the queued mail that came in through it
+    _, c4 = api("POST", "/clients", {"ref": "400", "emails": ["alias.one@example.org"], "aliases": ["400a", "400b"]})
+    aid = {a["address"].split("@")[0]: a["id"] for a in api("GET", f"/clients/{c4['id']}/aliases")[1]["items"]}
+    send("400a@notify.maskdomain.local", "alias-a-solo"); send("400b@notify.maskdomain.local", "alias-b-solo")
+    send(["400a@notify.maskdomain.local", "400b@notify.maskdomain.local"], "alias-a-and-b"); send(["400a@notify.maskdomain.local", "300@notify.maskdomain.local"], "alias-a-and-other-client")
+    check("four messages for the new client wait in the queue", wait(lambda: len(api("GET", "/queue?q=alias.one@example.org")[1]["items"]) >= 4, 20))
+    code, d = api("PATCH", f"/aliases/{aid['400a']}", {"disabled": True})
+    time.sleep(1)
+    left = api("GET", "/queue?q=alias.one@example.org")[1]["items"]
+    check("disabling one alias cancels the message that came in only through it", code == 200 and len(left) == 3, [(i["queue_id"], len(i["recipients"])) for i in left])
+    check("mail for the client's other alias, for both aliases, and shared with another client stays",
+          sorted(len(i["recipients"]) for i in left) == [1, 2, 2], [(i["queue_id"], len(i["recipients"])) for i in left])
+    check("the cancel result is in the audit log", any('"cancelled":1' in json.dumps(i["detail"]).replace(" ", "") and '"left_shared":2' in json.dumps(i["detail"]).replace(" ", "") for i in api("GET", "/audit?action=alias.disable")[1]["items"]), api("GET", "/audit?action=alias.disable")[1]["items"][:1])
+    code, d = api("DELETE", f"/aliases/{aid['400b']}")
+    time.sleep(1)
+    left = api("GET", "/queue?q=alias.one@example.org")[1]["items"]
+    check("deleting an alias also cancels the mail that came in only through it", code == 200 and len(left) == 2, [(i["queue_id"], len(i["recipients"])) for i in left])
     # relay back: the surviving message is delivered
     start_relay(); sh("postqueue", "-c", f"{P}/etc", "-f")
     n0 = len(relay_lines())
