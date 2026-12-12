@@ -30,7 +30,7 @@ platform --SMTP--> [ Postfix ] --SMTP--> your relay --> real inboxes
 * Disabling a client also deletes queued messages addressed *only* to them (`postsuper -d`); a message that is also addressed to other clients is left alone and counted (`left_shared`). Disabling a single alias applies to mail received from then on.
 * Destinations on our own masking domains are refused (mail loops).
 * Sender authentication is by **source IP/CIDR** (UI: Sources). SMTP AUTH for senders is not supported (backlog).
-* **TLS from the platforms**: set `ALIASBOX_SMTP_TLS_CERT` and `ALIASBOX_SMTP_TLS_KEY` and port 25 offers STARTTLS (TLS 1.2+); `ALIASBOX_SMTP_TLS=encrypt` makes it mandatory (a client that does not use TLS gets `530`). Without a certificate port 25 is plain SMTP. `deploy/make-selfsigned-cert.sh` creates a lab certificate.
+* **TLS from the platforms**: set `ALIASBOX_SMTP_TLS_CERT` and `ALIASBOX_SMTP_TLS_KEY` and port 25 offers STARTTLS (TLS 1.2+); `ALIASBOX_SMTP_TLS=encrypt` makes it mandatory (a client that does not use TLS gets `530`). Post-quantum key exchange (ML-KEM hybrid) is preferred automatically where OpenSSL 3.5+ allows it, for inbound SMTP and for the built-in HTTPS; `ALIASBOX_SMTP_TLS_PQ` / `ALIASBOX_HTTP_TLS_PQ` can switch it off or require it (see `docs/GUIDE.md`). Without a certificate port 25 is plain SMTP. `deploy/make-selfsigned-cert.sh` creates a lab certificate.
 
 ## Built for millions of clients
 

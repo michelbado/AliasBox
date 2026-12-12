@@ -285,3 +285,132 @@ func TestPostfixConfigInboundTLSModes(t *testing.T) {
 		})
 	}
 }
+
+// Post-quantum key exchange (ML-KEM hybrid) for INBOUND mail only: set as a per-service override on the smtpd listeners
+// in master.cf, so the connection to the relay (smtp client) is untouched. A fake `openssl` stands in for hosts with and
+// without ML-KEM support (OpenSSL 3.5+).
+func TestPostfixConfigPostQuantumPolicy(t *testing.T) {
+	postconf, err := exec.LookPath("postconf")
+	if err != nil {
+		t.Skip("postconf not installed")
+	}
+	shim := func(withMLKEM bool) string {
+		d := t.TempDir()
+		groups := "secp256r1:x25519"
+		if withMLKEM {
+			groups += ":X25519MLKEM768"
+		}
+		os.WriteFile(filepath.Join(d, "openssl"), []byte("#!/bin/sh\ncase \"$*\" in\n\"list -tls1_3 -tls-groups\") echo '"+groups+"';;\n\"version\") echo 'OpenSSL test';;\nesac\n"), 0o755)
+		return d
+	}
+	files := t.TempDir()
+	cert, key := filepath.Join(files, "cert.pem"), filepath.Join(files, "key.pem")
+	os.WriteFile(cert, []byte("x"), 0o644)
+	os.WriteFile(key, []byte("x"), 0o600)
+	const master = "smtp      inet  n       -       n       -       -       smtpd\n127.0.0.1:2599 inet n   -       n       -       -       smtpd\nsmtp      unix  -       -       n       -       -       smtp\n"
+	run := func(dir string, shimDir string, env ...string) error {
+		cmd := exec.Command("bash", "deploy/postfix-config.sh", dir)
+		cmd.Env = append([]string{"PATH=" + shimDir + string(os.PathListSeparator) + os.Getenv("PATH"), "ALIASBOX_DOMAINS=mask.example.test", "ALIASBOX_HOSTNAME=mx.example.test", "ALIASBOX_ENVELOPE_FROM=bounce@example.test", "ALIASBOX_RELAY_HOST=relay.example.com:587"}, env...)
+		return cmd.Run()
+	}
+	newDir := func() string {
+		d := t.TempDir()
+		os.WriteFile(filepath.Join(d, "main.cf"), []byte("queue_directory = "+d+"\n"), 0o644)
+		os.WriteFile(filepath.Join(d, "master.cf"), []byte(master), 0o644)
+		return d
+	}
+	curves := func(dir, svc string) string {
+		b, _ := exec.Command(postconf, "-c", dir, "-P", svc+"/inet/tls_eecdh_auto_curves").Output()
+		_, v, _ := strings.Cut(strings.TrimSpace(string(b)), " = ")
+		return v
+	}
+	tlsOn := []string{"ALIASBOX_SMTP_TLS_CERT=" + cert, "ALIASBOX_SMTP_TLS_KEY=" + key}
+	hybrids := "X25519MLKEM768,SecP256r1MLKEM768,SecP384r1MLKEM1024"
+
+	t.Run("auto with ML-KEM and a certificate: hybrid preferred, classical kept, on every inbound listener only", func(t *testing.T) {
+		t.Parallel()
+		d := newDir()
+		if err := run(d, shim(true), tlsOn...); err != nil {
+			t.Fatal(err)
+		}
+		for _, svc := range []string{"smtp", "127.0.0.1:2599"} {
+			got := curves(d, svc)
+			if !strings.HasPrefix(got, hybrids+",") || !strings.Contains(got, "X25519,") || !strings.Contains(got, "prime256v1") {
+				t.Errorf("%s: curves %q", svc, got)
+			}
+		}
+		raw, _ := os.ReadFile(filepath.Join(d, "master.cf"))
+		if strings.Count(string(raw), "tls_eecdh_auto_curves") != 2 || strings.Contains(strings.SplitN(string(raw), "smtp      unix", 2)[1], "tls_eecdh") {
+			t.Errorf("the relay connection (smtp client) must keep Postfix's defaults:\n%s", raw)
+		}
+	})
+	t.Run("auto without ML-KEM support: off, no error", func(t *testing.T) {
+		t.Parallel()
+		d := newDir()
+		if err := run(d, shim(false), tlsOn...); err != nil {
+			t.Fatal(err)
+		}
+		if got := curves(d, "smtp"); got != "" {
+			t.Errorf("no override expected, got %q", got)
+		}
+	})
+	t.Run("auto without inbound TLS: off", func(t *testing.T) {
+		t.Parallel()
+		d := newDir()
+		if err := run(d, shim(true)); err != nil {
+			t.Fatal(err)
+		}
+		if got := curves(d, "smtp"); got != "" {
+			t.Errorf("no override expected, got %q", got)
+		}
+	})
+	t.Run("off removes an earlier override (re-running the script is idempotent)", func(t *testing.T) {
+		t.Parallel()
+		d := newDir()
+		if err := run(d, shim(true), append(tlsOn, "ALIASBOX_SMTP_TLS_PQ=prefer")...); err != nil || curves(d, "smtp") == "" {
+			t.Fatalf("prefer: %v %q", err, curves(d, "smtp"))
+		}
+		if err := run(d, shim(true), append(tlsOn, "ALIASBOX_SMTP_TLS_PQ=off")...); err != nil {
+			t.Fatal(err)
+		}
+		if got := curves(d, "smtp"); got != "" {
+			t.Errorf("override must be removed, got %q", got)
+		}
+	})
+	t.Run("require: hybrids only, TLS 1.3 only, with encrypt", func(t *testing.T) {
+		t.Parallel()
+		d := newDir()
+		if err := run(d, shim(true), append(tlsOn, "ALIASBOX_SMTP_TLS=encrypt", "ALIASBOX_SMTP_TLS_PQ=require")...); err != nil {
+			t.Fatal(err)
+		}
+		if got := curves(d, "smtp"); got != hybrids {
+			t.Errorf("require: curves %q, want only %q", got, hybrids)
+		}
+		for _, k := range []string{"smtpd_tls_protocols", "smtpd_tls_mandatory_protocols"} {
+			if b, _ := exec.Command(postconf, "-c", d, "-h", k).Output(); strings.TrimSpace(string(b)) != ">=TLSv1.3" {
+				t.Errorf("%s = %q, want >=TLSv1.3", k, b)
+			}
+		}
+	})
+	refused := []struct {
+		name string
+		shim bool
+		env  []string
+	}{
+		{"prefer on a host without ML-KEM", false, append(append([]string{}, tlsOn...), "ALIASBOX_SMTP_TLS_PQ=prefer")},
+		{"require on a host without ML-KEM", false, append(append([]string{}, tlsOn...), "ALIASBOX_SMTP_TLS=encrypt", "ALIASBOX_SMTP_TLS_PQ=require")},
+		{"prefer without inbound TLS", true, []string{"ALIASBOX_SMTP_TLS_PQ=prefer"}},
+		{"require with 'may' (a client without ML-KEM would just continue in clear text)", true, append(append([]string{}, tlsOn...), "ALIASBOX_SMTP_TLS_PQ=require")},
+		{"require with an older minimum protocol", true, append(append([]string{}, tlsOn...), "ALIASBOX_SMTP_TLS=encrypt", "ALIASBOX_SMTP_TLS_PQ=require", "ALIASBOX_SMTP_TLS_MIN=TLSv1.2")},
+		{"unknown value", true, append(append([]string{}, tlsOn...), "ALIASBOX_SMTP_TLS_PQ=quantum")},
+	}
+	for _, c := range refused {
+		c := c
+		t.Run("refused: "+c.name, func(t *testing.T) {
+			t.Parallel()
+			if err := run(newDir(), shim(c.shim), c.env...); err == nil {
+				t.Error("must be refused")
+			}
+		})
+	}
+}

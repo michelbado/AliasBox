@@ -197,3 +197,77 @@ func TestHealthShowsHowTheWebInterfaceIsProtected(t *testing.T) {
 		}
 	}
 }
+
+// ---- post-quantum key exchange (ML-KEM hybrid) policy for the built-in HTTPS: off | prefer (default) | require ----
+
+func pqClient(curves ...tls.CurveID) *http.Client {
+	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13, CurvePreferences: curves}}}
+}
+
+func negotiated(t *testing.T, c *http.Client, url string) (tls.CurveID, error) {
+	t.Helper()
+	resp, err := c.Get(url + "/api/v1/session")
+	if err != nil {
+		return 0, err
+	}
+	resp.Body.Close()
+	return resp.TLS.CurveID, nil
+}
+
+func TestHTTPSPostQuantumPolicy(t *testing.T) {
+	cert, key := selfSigned(t)
+	start := func(pq string) string {
+		a := newTestApp(t)
+		a.cfg.HTTPCert, a.cfg.HTTPKey, a.cfg.HTTPTLSPQ = cert, key, pq
+		return serveTLS(t, a)
+	}
+	hybrid, classical := pqClient(tls.X25519MLKEM768, tls.X25519), pqClient(tls.X25519)
+	for _, pq := range []string{"", "prefer"} { // "" = the default = prefer
+		url := start(pq)
+		if id, err := negotiated(t, hybrid, url); err != nil || id != tls.X25519MLKEM768 {
+			t.Errorf("prefer(%q): a client that supports ML-KEM must get the hybrid, got %v err %v", pq, id, err)
+		}
+		if id, err := negotiated(t, classical, url); err != nil || id != tls.X25519 {
+			t.Errorf("prefer(%q): a classical-only client must still connect (X25519), got %v err %v", pq, id, err)
+		}
+	}
+	url := start("off")
+	if id, err := negotiated(t, hybrid, url); err != nil || id == tls.X25519MLKEM768 {
+		t.Errorf("off: the hybrid must not be used, got %v err %v", id, err)
+	}
+	url = start("require")
+	if id, err := negotiated(t, hybrid, url); err != nil || id != tls.X25519MLKEM768 {
+		t.Errorf("require: a client with ML-KEM connects with the hybrid, got %v err %v", id, err)
+	}
+	if _, err := negotiated(t, classical, url); err == nil {
+		t.Error("require: a classical-only client must be refused")
+	}
+	if _, err := tlsClient(tls.VersionTLS12, tls.VersionTLS12).Get(url + "/api/v1/session"); err == nil {
+		t.Error("require implies TLS 1.3: a TLS 1.2 client must be refused")
+	}
+}
+
+func TestHTTPPostQuantumConfigurationRules(t *testing.T) {
+	cases := []struct {
+		name    string
+		c       Config
+		wantErr string
+	}{
+		{"default (prefer) with a certificate", Config{HTTPAddr: "0.0.0.0:8443", HTTPCert: "c", HTTPKey: "k"}, ""},
+		{"off with a certificate", Config{HTTPAddr: "0.0.0.0:8443", HTTPCert: "c", HTTPKey: "k", HTTPTLSPQ: "off"}, ""},
+		{"require with a certificate", Config{HTTPAddr: "0.0.0.0:8443", HTTPCert: "c", HTTPKey: "k", HTTPTLSPQ: "require"}, ""},
+		{"unknown value", Config{HTTPAddr: "127.0.0.1:8080", HTTPTLSPQ: "maybe"}, "ALIASBOX_HTTP_TLS_PQ"},
+		{"require needs the built-in HTTPS (a proxy decides for itself)", Config{HTTPAddr: "127.0.0.1:8080", HTTPBehindProxy: true, HTTPTLSPQ: "require"}, "built-in HTTPS"},
+		{"require is TLS 1.3 only", Config{HTTPAddr: "0.0.0.0:8443", HTTPCert: "c", HTTPKey: "k", HTTPMinTLS: "1.2", HTTPTLSPQ: "require"}, "TLS 1.3"},
+		{"prefer behind a proxy is just ignored", Config{HTTPAddr: "127.0.0.1:8080", HTTPBehindProxy: true, HTTPTLSPQ: "prefer"}, ""},
+	}
+	for _, c := range cases {
+		_, err := c.c.httpExposure()
+		if c.wantErr == "" && err != nil {
+			t.Errorf("%s: unexpected error %v", c.name, err)
+		}
+		if c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)) {
+			t.Errorf("%s: want an error mentioning %q, got %v", c.name, c.wantErr, err)
+		}
+	}
+}

@@ -222,7 +222,11 @@ func (a *App) checkWebTLS() compStatus {
 		if a.cfg.HTTPMinTLS == "1.2" {
 			min = "TLS 1.2 or newer"
 		}
-		return compStatus{"web_tls", "ok", "served over HTTPS (" + min + ")"}
+		pq := map[string]string{"off": "post-quantum key exchange off", "require": "post-quantum key exchange required (clients without ML-KEM are refused)"}[a.cfg.HTTPTLSPQ]
+		if pq == "" {
+			pq = "post-quantum key exchange preferred"
+		}
+		return compStatus{"web_tls", "ok", "served over HTTPS (" + min + ", " + pq + ")"}
 	case "proxy":
 		return compStatus{"web_tls", "ok", "plain HTTP behind a web proxy that terminates HTTPS (declared by the operator): only the proxy may reach this port"}
 	case "loopback":

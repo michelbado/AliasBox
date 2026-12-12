@@ -2,7 +2,7 @@
 """End-to-end regression test: real Postfix (private instance) + AliasBox + fake relay.
 Run as root:  python3 tools/pftest/e2e.py            (needs: go build ok, postfix + ripgrep installed)
 Prints one line per check; exit code 1 if any fails."""
-import json, os, shutil, signal, smtplib, subprocess, sys, threading, time, urllib.request, urllib.error, http.cookiejar
+import json, os, re, shutil, signal, smtplib, subprocess, sys, threading, time, urllib.request, urllib.error, http.cookiejar
 
 ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", ".."))
 P = "/var/tmp/aliasbox-e2e"          # must be traversable by the 'postfix' user (not /tmp/claude-*)
@@ -154,6 +154,36 @@ try:
     check("'encrypt' mode accepts the same client over STARTTLS", code == 250 and wait(lambda: len(relay_lines()) > n0), (code, ver))
     sh("postconf", "-c", f"{P}/etc", "-e", "smtpd_tls_security_level=may"); sh("postfix", "-c", f"{P}/etc", "reload"); time.sleep(1.5)
 
+    # --- post-quantum key exchange (ML-KEM hybrid) on inbound TLS: prefer (auto) and require, real Postfix + OpenSSL
+    def s_client(*extra, groups=None):
+        a = ["openssl", "s_client", "-starttls", "smtp", "-connect", f"127.0.0.1:{SMTP}", "-servername", "mx.test.local"] + list(extra)
+        if groups: a += ["-groups", groups]
+        r = sh(*a, input="QUIT\n"); return r.stdout + r.stderr
+    def group_of(out):   # OpenSSL prints the group as "Negotiated TLS1.3 group" (hybrids) or "Peer Temp Key" (classical); "<NULL>" = no handshake
+        m = re.search(r"Negotiated TLS1\.3 group: (\S+)", out)
+        if m and m.group(1) != "<NULL>": return m.group(1)
+        m = re.search(r"(?:Peer|Server) Temp Key: ([^,\s]+)", out)
+        return m.group(1) if m else None
+    def reconf(**over):
+        e = dict(env, **over); r = sh("bash", os.path.join(ROOT, "deploy/postfix-config.sh"), f"{P}/etc", env=e)
+        assert r.returncode == 0, r.stderr
+        sh("postfix", "-c", f"{P}/etc", "reload"); time.sleep(1.5)
+    if sh("openssl", "list", "-tls1_3", "-tls-groups").stdout.find("X25519MLKEM768") >= 0:
+        check("auto: the hybrid is negotiated with a client that supports ML-KEM", group_of(s_client(groups="X25519MLKEM768:X25519")) == "X25519MLKEM768", group_of(s_client(groups="X25519MLKEM768:X25519")))
+        check("auto: a classical-only client still connects (X25519)", group_of(s_client(groups="X25519")) == "X25519")
+        check("Postfix logs the post-quantum key exchange", wait(lambda: re.search(r"postfix/smtpd\[\d+\]: .*TLS connection established from .*key-exchange X25519MLKEM768", open(f"{P}/log/mail.log").read()) is not None, 5))
+        reconf(ALIASBOX_SMTP_TLS="encrypt", ALIASBOX_SMTP_TLS_PQ="require")
+        check("require: a client with ML-KEM connects with the hybrid", group_of(s_client(groups="X25519MLKEM768:X25519")) == "X25519MLKEM768")
+        out = s_client(groups="X25519")
+        check("require: a classical-only client is refused", group_of(out) is None and ("alert" in out.lower() or "error" in out.lower()), out[-300:])
+        out = s_client("-tls1_2")
+        check("require: a TLS 1.2 client is refused", "Negotiated TLS1.3 group" not in out and "Cipher is TLS" not in out and ("alert" in out.lower() or "error" in out.lower()), out[-200:])
+        n0 = len(relay_lines()); code, ver = send_tls("pq-require")
+        check("require: a normal mail client (OpenSSL 3.5, ML-KEM) delivers through it", code == 250 and wait(lambda: len(relay_lines()) > n0), (code, ver))
+        reconf(ALIASBOX_SMTP_TLS_PQ="off")
+        check("off: the hybrid is not offered any more", group_of(s_client(groups="X25519MLKEM768:X25519")) == "X25519")
+    reconf()   # back to the default (STARTTLS offered, clear text allowed, post-quantum auto) for the rest of the run
+
     # --- queue: relay down -> deferred -> visible -> cancelled on disable
     for p in list(procs):
         if p.args and "fakerelay" in str(p.args): p.terminate()
@@ -177,8 +207,12 @@ try:
     check("health detail: Postfix SMTP port, socketmap and policy are up", code == 200 and all(comps.get(n, {}).get("status") == "ok" for n in ("postfix_smtp", "socketmap", "policy", "database")), comps)
     check("health detail sees the waiting queue", "queued" in comps.get("postfix_queue", {}).get("detail", "") and comps["postfix_queue"]["status"] in ("ok", "warn"), comps.get("postfix_queue"))
     code, mk = api("POST", "/apikeys", {"name": "prometheus", "role": "monitor"})
+    def deferred_in_metrics():   # the queue figures are cached for 20 s: poll instead of reading one possibly stale snapshot
+        c, t = raw("/metrics", mk.get("key"))
+        return c == 200 and 'aliasbox_queue_up 1' in t and any(l.startswith('aliasbox_queue_messages{queue="deferred"}') and int(l.split()[-1]) >= 1 for l in t.splitlines())
+    metrics_ok = wait(deferred_in_metrics, 40)
     mcode, mtxt = raw("/metrics", mk.get("key"))
-    check("monitor API key reads /metrics with queue depth from real Postfix", mcode == 200 and 'aliasbox_queue_up 1' in mtxt and any(l.startswith('aliasbox_queue_messages{queue="deferred"}') and int(l.split()[-1]) >= 1 for l in mtxt.splitlines()), mtxt[:300])
+    check("monitor API key reads /metrics with queue depth from real Postfix", metrics_ok, mtxt[:300])
     check("metrics show lookups, policy decisions and mail events", "aliasbox_socketmap_lookup_seconds_count" in mtxt and 'aliasbox_mail_events_total{action="mail.received"}' in mtxt)
     check("monitor key cannot read client data", raw("/api/v1/clients", mk.get("key"))[0] == 403)
     check("access log recorded the API calls with status codes", wait(lambda: '"path":"/api/v1/health","status":200' in open(f"{P}/ab/log/access-" + time.strftime("%Y-%m-%d", time.gmtime()) + ".jsonl").read(), 5))

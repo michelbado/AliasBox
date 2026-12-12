@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -41,6 +42,7 @@ type Config struct {
 	HTTPBehindProxy bool   // a proxy in front terminates HTTPS and talks plain HTTP to us
 	AllowPlainHTTP  bool   // explicit acknowledgement: plain HTTP reachable from the network
 	HTTPMinTLS      string // "1.3" (default) or "1.2": oldest TLS version of the built-in HTTPS listener
+	HTTPTLSPQ       string // post-quantum key exchange (ML-KEM hybrid) of the built-in HTTPS: "off" | "prefer" (default) | "require"
 	MasterKey       []byte
 }
 
@@ -89,6 +91,7 @@ func loadConfig() (*Config, error) {
 		HTTPBehindProxy:  envBool("BEHIND_PROXY", false),
 		AllowPlainHTTP:   envBool("ALLOW_PLAIN_HTTP", false),
 		HTTPMinTLS:       env("HTTP_TLS_MIN", ""),
+		HTTPTLSPQ:        env("HTTP_TLS_PQ", ""),
 		TrustProxy:       envBool("TRUST_PROXY", false),
 		HTTPCert:         env("HTTP_CERT", ""),
 		HTTPKey:          env("HTTP_KEY", ""),
@@ -181,6 +184,18 @@ func (c *Config) httpExposure() (string, error) {
 	if c.HTTPMinTLS != "" && c.HTTPMinTLS != "1.2" && c.HTTPMinTLS != "1.3" {
 		return "", errors.New("ALIASBOX_HTTP_TLS_MIN must be 1.2 or 1.3")
 	}
+	switch c.HTTPTLSPQ {
+	case "", "off", "prefer":
+	case "require":
+		if c.HTTPCert == "" {
+			return "", errors.New("ALIASBOX_HTTP_TLS_PQ=require needs the built-in HTTPS (ALIASBOX_HTTP_CERT); behind a proxy, configure the post-quantum policy on the proxy")
+		}
+		if c.HTTPMinTLS == "1.2" {
+			return "", errors.New("ALIASBOX_HTTP_TLS_PQ=require is TLS 1.3 only (the hybrid key exchange does not exist in TLS 1.2): remove ALIASBOX_HTTP_TLS_MIN=1.2")
+		}
+	default:
+		return "", errors.New("ALIASBOX_HTTP_TLS_PQ must be off, prefer or require")
+	}
 	switch {
 	case c.HTTPCert != "":
 		return "tls", nil
@@ -195,4 +210,22 @@ func (c *Config) httpExposure() (string, error) {
 		"Choose one: (1) HTTPS here: set ALIASBOX_HTTP_CERT and ALIASBOX_HTTP_KEY; (2) a web proxy in front that terminates HTTPS: set ALIASBOX_BEHIND_PROXY=true "+
 		"(and bind ALIASBOX_HTTP_ADDR to 127.0.0.1 or a private address); (3) this machine only: ALIASBOX_HTTP_ADDR=127.0.0.1:8080; "+
 		"(4) labs only, you accept clear text: ALIASBOX_ALLOW_PLAIN_HTTP=true", c.HTTPAddr)
+}
+
+// httpCurves = the key exchange groups of the built-in HTTPS, in order of preference. The ML-KEM hybrids protect recorded
+// traffic against a future quantum computer (key exchange only: certificates stay RSA/ECDSA).
+//
+//	prefer (default): hybrids first, classical groups as fallback for clients that lack them
+//	require:          hybrids only: a client without ML-KEM cannot connect
+//	off:              classical groups only
+func (c *Config) httpCurves() []tls.CurveID {
+	hybrids := []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024}
+	classical := []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384}
+	switch c.HTTPTLSPQ {
+	case "off":
+		return classical
+	case "require":
+		return hybrids
+	}
+	return append(hybrids, classical...)
 }

@@ -140,6 +140,7 @@ crit < 5% or 1 GB. Host CPU, memory, network and disk IOPS are not collected: ru
 | `HTTP_ADDR` | `0.0.0.0:8080` | UI and API listener. |
 | `HTTP_CERT`, `HTTP_KEY` | empty | Serve HTTPS from AliasBox itself. |
 | `HTTP_TLS_MIN` | `1.3` | Oldest TLS version of the built-in HTTPS (`1.2` for old API clients; 1.0 and 1.1 are never accepted). |
+| `HTTP_TLS_PQ` | `prefer` | Post-quantum key exchange of the built-in HTTPS: `prefer` (ML-KEM hybrid first, classical as fallback), `off`, or `require` (hybrid only, TLS 1.3 only: clients without ML-KEM cannot connect). See *Post-quantum key exchange*. |
 | `BEHIND_PROXY` | `false` | Declares that a web proxy in front terminates HTTPS and talks plain HTTP to AliasBox (enables HSTS, keeps cookies `Secure`). |
 | `ALLOW_PLAIN_HTTP` | `false` | Labs only: allow plain HTTP on a non-loopback address. Cookies are then not `Secure` (a browser would reject them over HTTP) and the Health page warns. |
 | `COOKIE_SECURE` | `true` (`false` with `ALLOW_PLAIN_HTTP`) | `Secure` flag on the session cookie; an explicit value always wins. |
@@ -147,7 +148,7 @@ crit < 5% or 1 GB. Host CPU, memory, network and disk IOPS are not collected: ru
 | `MAP_ADDR`, `POLICY_ADDR` | `127.0.0.1:9001`, `127.0.0.1:9002` | Postfix hook listeners. |
 | `SMTP_CHECK` | `127.0.0.1:25` | Where the health check probes Postfix. |
 | `SMTP_INTERFACES` | `all` | Postfix `inet_interfaces` for port 25. |
-| `SMTP_TLS_CERT`, `SMTP_TLS_KEY`, `SMTP_TLS`, `SMTP_TLS_MIN` | none, `may` once a certificate is set, `TLSv1.2` | TLS for mail coming **in** from platforms. `may` = STARTTLS offered, clear text still accepted; `encrypt` = a client that does not use STARTTLS is refused with 530; `none` = off. `SMTP_TLS_MIN` is the oldest protocol accepted (lower it only for old platforms). Implicit TLS on port 465 for inbound mail is not offered, only STARTTLS on port 25. `deploy/make-selfsigned-cert.sh <host>` makes a lab certificate. |
+| `SMTP_TLS_CERT`, `SMTP_TLS_KEY`, `SMTP_TLS`, `SMTP_TLS_MIN` | none, `may` once a certificate is set, `TLSv1.2` | TLS for mail coming **in** from platforms. `may` = STARTTLS offered, clear text still accepted; `encrypt` = a client that does not use STARTTLS is refused with 530; `none` = off. `SMTP_TLS_MIN` is the oldest protocol accepted (lower it only for old platforms). `SMTP_TLS_PQ` (`auto` by default, `off`, `prefer`, `require`) is the post-quantum policy, see *Post-quantum key exchange*. Implicit TLS on port 465 for inbound mail is not offered, only STARTTLS on port 25. `deploy/make-selfsigned-cert.sh <host>` makes a lab certificate. |
 | `RELAY_HOST`, `RELAY_USER`, `RELAY_PASS`, `RELAY_TLS`, `RELAY_TLS_WRAPPER`, `RELAY_CA_FILE` | `RELAY_TLS=verify` | Upstream relay as `host:port` (see *Relay compatibility* below). `RELAY_USER`/`RELAY_PASS` may be empty for a relay that allow-lists by IP. `verify` = encrypted and the relay certificate is checked against `RELAY_CA_FILE` (default: the system CA bundle); `encrypt` = encrypted but not verified; `none` = lab only. `RELAY_TLS_WRAPPER` = `yes` for implicit TLS (automatic on port 465), `no` for STARTTLS. |
 | `ENVELOPE_FROM` | | Envelope sender towards the relay (its domain must be verified there); bounce notices come back to it. |
 | `RELAY_CONCURRENCY`, `RELAY_RATE_DELAY`, `QUEUE_LIFETIME`, `MAX_MSG_BYTES` | 20, none, `1d`, 25 MB | Throughput and queue limits (Postfix). |
@@ -196,6 +197,17 @@ server {
 3. **This machine only.** `ALIASBOX_HTTP_ADDR=127.0.0.1:8080` and reach it through an SSH tunnel.
 
 For labs there is an explicit opt-out, `ALIASBOX_ALLOW_PLAIN_HTTP=true`; the Health page then shows a warning (component *Web UI / API encryption*).
+
+### Post-quantum key exchange (ML-KEM)
+
+A hybrid key exchange (X25519 + ML-KEM-768, TLS group `X25519MLKEM768`) protects recorded traffic against being decrypted later by a quantum computer. It covers the **key exchange only**: server certificates stay RSA/ECDSA, and it is used only when the other side supports it too.
+
+| Interface | Setting | Default | What it does |
+|---|---|---|---|
+| Web UI and API (built-in HTTPS) | `ALIASBOX_HTTP_TLS_PQ` | `prefer` | `prefer`: hybrid first, classical key exchange for clients without it. `off`: classical only. `require`: hybrid only (TLS 1.3 only); browsers and tools without ML-KEM are refused. Behind a proxy the proxy decides (nginx needs OpenSSL 3.5 and an `ssl_ecdh_curve` that includes `X25519MLKEM768`; Caddy supports it by default). |
+| Inbound SMTP (STARTTLS on port 25) | `ALIASBOX_SMTP_TLS_PQ` | `auto` | `auto`: `prefer` when inbound TLS is on and the host's OpenSSL is 3.5 or newer, otherwise off. `prefer`: hybrid first, classical for clients without it. `require`: hybrid only, TLS 1.3 only, and only together with `ALIASBOX_SMTP_TLS=encrypt` (with `may`, a client whose handshake fails could simply continue in clear text). `prefer` and `require` are refused on a host whose OpenSSL does not support ML-KEM. |
+
+The SMTP policy is applied only to the inbound listeners (per-service override in `master.cf`), so the connection to your relay keeps working with relays that do not support ML-KEM. **`require` refuses most senders today**: SMTP clients with OpenSSL older than 3.5, Java, .NET/Windows and most platform mailers do not offer the hybrid. Use `prefer` unless you control every sender. Check what was negotiated: Postfix logs `key-exchange X25519MLKEM768` for inbound TLS sessions, and `openssl s_client -starttls smtp -connect host:25 -groups X25519MLKEM768:X25519` (OpenSSL 3.5+) shows `Negotiated TLS1.3 group`.
 
 ### Relay compatibility
 

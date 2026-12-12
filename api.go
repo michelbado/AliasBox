@@ -230,6 +230,9 @@ func (a *App) newHTTPServer() *http.Server {
 	if a.cfg.HTTPMinTLS == "1.2" {
 		min = tls.VersionTLS12
 	}
-	s.TLSConfig = &tls.Config{MinVersion: min}
+	s.TLSConfig = &tls.Config{MinVersion: min, CurvePreferences: a.cfg.httpCurves()}
+	if a.cfg.HTTPTLSPQ == "require" {
+		s.TLSConfig.MinVersion = tls.VersionTLS13 // the hybrid key exchange exists in TLS 1.3 only
+	}
 	return s
 }

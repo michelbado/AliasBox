@@ -37,6 +37,30 @@ IN_MODE="${ALIASBOX_SMTP_TLS:-}"
 if [ -z "$IN_MODE" ]; then [ -n "$IN_CERT" ] && IN_MODE=may || IN_MODE=none; fi
 case "$IN_MODE" in none|may|encrypt) ;; *) fail "ALIASBOX_SMTP_TLS must be none, may or encrypt";; esac
 case "$IN_MIN" in TLSv1|TLSv1.1|TLSv1.2|TLSv1.3) ;; *) fail "ALIASBOX_SMTP_TLS_MIN must be TLSv1, TLSv1.1, TLSv1.2 or TLSv1.3";; esac
+
+# --- post-quantum key exchange (ML-KEM hybrid, e.g. X25519MLKEM768) for INBOUND TLS ---
+#   ALIASBOX_SMTP_TLS_PQ = auto (default) | off | prefer | require
+#       auto     prefer when inbound TLS is on AND this host's OpenSSL supports ML-KEM (3.5 or newer), otherwise off
+#       prefer   offer the hybrid first; clients without it still connect with classical key exchange
+#       require  hybrid only (TLS 1.3): a client without ML-KEM cannot connect. Needs ALIASBOX_SMTP_TLS=encrypt, otherwise a
+#                client that fails the handshake could simply continue in clear text
+# Applied as a per-service override on the inbound smtpd listeners in master.cf, so the connection to the relay keeps
+# Postfix's defaults (a relay without ML-KEM support must keep working). It covers the key exchange only: certificates stay RSA/ECDSA.
+openssl_has_mlkem() { command -v openssl >/dev/null 2>&1 && openssl list -tls1_3 -tls-groups 2>/dev/null | tr ':' '\n' | grep -qx 'X25519MLKEM768'; }
+PQ="${ALIASBOX_SMTP_TLS_PQ:-auto}"
+case "$PQ" in auto|off|prefer|require) ;; *) fail "ALIASBOX_SMTP_TLS_PQ must be auto, off, prefer or require";; esac
+if [ "$PQ" = auto ]; then
+  if [ "$IN_MODE" != none ] && openssl_has_mlkem; then PQ=prefer; else PQ=off; fi
+fi
+if [ "$PQ" != off ]; then
+  [ "$IN_MODE" != none ] || fail "ALIASBOX_SMTP_TLS_PQ=$PQ needs inbound TLS: set ALIASBOX_SMTP_TLS_CERT and ALIASBOX_SMTP_TLS_KEY"
+  openssl_has_mlkem || fail "ALIASBOX_SMTP_TLS_PQ=$PQ needs OpenSSL 3.5 or newer (ML-KEM); this host has: $(openssl version 2>/dev/null || echo 'no openssl')"
+fi
+if [ "$PQ" = require ]; then
+  [ "$IN_MODE" = encrypt ] || fail "ALIASBOX_SMTP_TLS_PQ=require needs ALIASBOX_SMTP_TLS=encrypt (with 'may' a client without ML-KEM would simply continue in clear text)"
+  [ -z "${ALIASBOX_SMTP_TLS_MIN:-}" ] || [ "$ALIASBOX_SMTP_TLS_MIN" = TLSv1.3 ] || fail "ALIASBOX_SMTP_TLS_PQ=require is TLS 1.3 only: remove ALIASBOX_SMTP_TLS_MIN=$ALIASBOX_SMTP_TLS_MIN"
+  IN_MIN=TLSv1.3
+fi
 if [ "$IN_MODE" != none ]; then
   [ -n "$IN_CERT" ] && [ -n "$IN_KEY" ] || fail "ALIASBOX_SMTP_TLS=$IN_MODE needs ALIASBOX_SMTP_TLS_CERT and ALIASBOX_SMTP_TLS_KEY"
   [ -r "$IN_CERT" ] || fail "cannot read ALIASBOX_SMTP_TLS_CERT ($IN_CERT)"
@@ -66,6 +90,15 @@ else
         "smtpd_tls_mandatory_protocols=>=$IN_MIN" \
         "smtpd_tls_loglevel=1"
 fi
+
+# per-service override on every inbound smtpd listener (postconf -P does not accept spaces, so the list is comma separated)
+PQ_HYBRIDS="X25519MLKEM768,SecP256r1MLKEM768,SecP384r1MLKEM1024"
+case "$PQ" in prefer) PQ_CURVES="$PQ_HYBRIDS,X25519,X448,prime256v1,secp384r1,secp521r1";; require) PQ_CURVES="$PQ_HYBRIDS";; esac
+while read -r svc type _ _ _ _ _ cmd _; do          # postconf -M: service type private unpriv chroot wakeup maxproc command
+  [ "$type" = inet ] && [ "$cmd" = smtpd ] || continue
+  if [ "$PQ" = off ]; then "${PC[@]}" -P -X "$svc/inet/tls_eecdh_auto_curves" 2>/dev/null || true
+  else "${PC[@]}" -P "$svc/inet/tls_eecdh_auto_curves=$PQ_CURVES"; fi
+done < <("${PC[@]}" -M)
 
 # --- the masking domains and the alias lookup (AliasBox socketmap) ---
 apply "virtual_alias_domains=$DOMAINS_SP" \
