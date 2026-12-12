@@ -214,6 +214,19 @@ func (a *App) checkLogs() compStatus {
 		st = worse(st, "crit")
 		notes = append(notes, fmt.Sprintf("%d activity log lines dropped since start", n))
 	}
+	if n := metrics.actWriteErrors.Load(); n > 0 {
+		ago := time.Since(time.Unix(metrics.actWriteErrAt.Load(), 0))
+		if ago < 10*time.Minute {
+			st = worse(st, "crit")
+		} else {
+			st = worse(st, "warn")
+		}
+		notes = append(notes, fmt.Sprintf("activity log could not be written %d times since start, last %s ago: the disk may be full or read-only and mail events are being lost", n, ago.Round(time.Second)))
+	}
+	if n := metrics.accessWriteErrors.Load(); n > 0 {
+		st = worse(st, "warn")
+		notes = append(notes, fmt.Sprintf("access log could not be written %d times since start", n))
+	}
 	if n := metrics.accessDropped.Load(); n > 0 {
 		st = worse(st, "warn")
 		notes = append(notes, fmt.Sprintf("%d access log lines dropped since start", n))

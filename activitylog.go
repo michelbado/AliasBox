@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -72,8 +73,27 @@ func (l *ActLog) write(e ActEvent) {
 		return
 	}
 	b, _ := json.Marshal(e)
-	l.w.Write(b)
-	l.w.WriteByte('\n')
+	if _, err := l.w.Write(b); err != nil {
+		l.failed(err)
+		return
+	}
+	if err := l.w.WriteByte('\n'); err != nil {
+		l.failed(err)
+	}
+}
+
+// failed records a write error (disk full, read-only, I/O error), reports it at most every 30 s and drops the file handle so the
+// next event reopens the file: the log recovers by itself when space is freed. Mail never waits for the log.
+func (l *ActLog) failed(err error) {
+	metrics.actWriteErrors.Add(1)
+	now := time.Now().Unix()
+	if now-metrics.actWriteErrAt.Swap(now) > 30 {
+		log.Printf("activity log write failed (events are being lost until this is fixed, check the disk): %v", err)
+	}
+	if l.f != nil {
+		l.f.Close()
+	}
+	l.w, l.f, l.day = nil, nil, ""
 }
 
 func (l *ActLog) rotate(day string) {
@@ -85,7 +105,7 @@ func (l *ActLog) rotate(day string) {
 	}
 	f, err := os.OpenFile(filepath.Join(l.dir, actFileName(day)), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o640)
 	if err != nil {
-		log.Printf("activity log open: %v", err)
+		l.failed(fmt.Errorf("open: %w", err))
 		return
 	}
 	l.f, l.w, l.day = f, bufio.NewWriterSize(f, 64*1024), day
@@ -103,11 +123,15 @@ func (l *ActLog) run() {
 			l.write(e)
 		case <-flush.C:
 			if l.w != nil {
-				l.w.Flush()
+				if err := l.w.Flush(); err != nil {
+					l.failed(err)
+				}
 			}
 		case <-syncT.C:
 			if l.f != nil {
-				l.f.Sync()
+				if err := l.f.Sync(); err != nil {
+					l.failed(err)
+				}
 			}
 		case <-l.stop:
 			for {

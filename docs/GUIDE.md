@@ -120,6 +120,12 @@ everywhere, including log search and the queue view, and can search logs only by
 recent days stay plain text because ripgrep reads plain files about 10x faster than gzip. There is no size-based limit: at the full
 300,000 mails/hour the mail log is about 6 GB per day.
 
+
+### What happens when something crashes (tested)
+
+`tools/pftest/crash.py` runs mail at 100/s while AliasBox is stopped and started every few seconds (also with `kill -9`), every Postfix process is killed with `-9`, the relay is killed, all three are killed at once, and the log files stop being writable. Every mail is accounted for by Message-ID. Results: **nothing a platform got a "250 accepted" for was lost** in any scenario (at most one duplicate after a Postfix kill); while AliasBox is down Postfix tells the sender "try again later" (451), never "unknown address"; a dead relay only delays mail (queue emptied by itself 86 s after the relay came back); the admin audit chain and the data were intact every time. If the **log disk is full or read-only**, mail keeps flowing, but activity events are lost: Health shows *logs* as critical (`aliasbox_log_write_errors_total` in `/metrics`, a line in AliasBox's own log at most every 30 s) and the log reopens by itself when writing works again. Alert on that metric and on disk space.
+
+
 ## 8. Monitoring
 
 | Endpoint | Auth | Purpose |

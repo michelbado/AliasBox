@@ -13,6 +13,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -49,6 +50,8 @@ type be struct {
 	maxConns                  int64
 	rate                      int
 	quota                     int64
+	ids                       *os.File
+	idsMu                     sync.Mutex
 	renewed                   atomic.Bool // set by SIGUSR1: the allowance is renewed and no longer limits
 	quotaCode                 int
 	mu                        sync.Mutex
@@ -180,6 +183,16 @@ func (s *sess) Data(r io.Reader) error {
 		time.Sleep(d)
 	}
 	n := s.be.n.Add(1)
+	if s.be.ids != nil { // FAKERELAY_IDS=file: the Message-ID of every accepted mail, for exact accounting in crash tests
+		if i := bytes.Index(bytes.ToLower(b), []byte("\nmessage-id: <")); i >= 0 {
+			rest := b[i+14:]
+			if j := bytes.IndexByte(rest, 62); j > 0 {
+				s.be.idsMu.Lock()
+				s.be.ids.Write(append(append([]byte{}, rest[:j]...), 10))
+				s.be.idsMu.Unlock()
+			}
+		}
+	}
 	if !s.be.quiet {
 		fmt.Printf("RELAY #%d from=%s to=%v bytes=%d\n", n, s.from, s.to, len(b))
 	}
@@ -207,7 +220,14 @@ func main() {
 	if len(os.Args) > 1 {
 		addr = os.Args[1]
 	}
-	b := &be{quiet: os.Getenv("FAKERELAY_QUIET") == "1", maxConns: envInt("FAKERELAY_MAX_CONNS"), rate: int(envInt("FAKERELAY_RATE")), quota: envInt("FAKERELAY_QUOTA"),
+	var idsFile *os.File
+	if f := os.Getenv("FAKERELAY_IDS"); f != "" {
+		var e error
+		if idsFile, e = os.OpenFile(f, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); e != nil {
+			log.Fatal(e)
+		}
+	}
+	b := &be{ids: idsFile, quiet: os.Getenv("FAKERELAY_QUIET") == "1", maxConns: envInt("FAKERELAY_MAX_CONNS"), rate: int(envInt("FAKERELAY_RATE")), quota: envInt("FAKERELAY_QUOTA"),
 		quotaCode: 552, rng: mrand.New(mrand.NewSource(time.Now().UnixNano()))}
 	if c := envInt("FAKERELAY_QUOTA_CODE"); c != 0 {
 		b.quotaCode = int(c)

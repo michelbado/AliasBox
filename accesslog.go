@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -67,7 +68,7 @@ func (l *AccessLog) write(e accessEvent) {
 		}
 		f, err := os.OpenFile(filepath.Join(l.dir, "access-"+day+".jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o640)
 		if err != nil {
-			log.Printf("access log open: %v", err)
+			l.failed(fmt.Errorf("open: %w", err))
 			l.day = day // do not retry on every request
 			return
 		}
@@ -77,8 +78,26 @@ func (l *AccessLog) write(e accessEvent) {
 		return
 	}
 	b, _ := json.Marshal(e)
-	l.w.Write(b)
-	l.w.WriteByte('\n')
+	if _, err := l.w.Write(b); err != nil {
+		l.failed(err)
+		return
+	}
+	if err := l.w.WriteByte('\n'); err != nil {
+		l.failed(err)
+	}
+}
+
+// failed: see ActLog.failed.
+func (l *AccessLog) failed(err error) {
+	metrics.accessWriteErrors.Add(1)
+	now := time.Now().Unix()
+	if now-metrics.accessWriteErrAt.Swap(now) > 30 {
+		log.Printf("access log write failed (lines are being lost until this is fixed, check the disk): %v", err)
+	}
+	if l.f != nil {
+		l.f.Close()
+	}
+	l.w, l.f, l.day = nil, nil, ""
 }
 
 func (l *AccessLog) run() {
@@ -91,7 +110,9 @@ func (l *AccessLog) run() {
 			l.write(e)
 		case <-flush.C:
 			if l.w != nil {
-				l.w.Flush()
+				if err := l.w.Flush(); err != nil {
+					l.failed(err)
+				}
 			}
 		case <-l.stop:
 			for {

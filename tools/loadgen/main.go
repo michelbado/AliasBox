@@ -36,7 +36,17 @@ func main() {
 	from := flag.String("from", "alerts@platform.example", "envelope and header sender")
 	size := flag.Int("size", 1500, "approximate body size in bytes")
 	count := flag.Int64("count", 0, "stop after this many mails (0 = run for -duration); use it for a real relay with a monthly quota")
+	idsFile := flag.String("ids", "", "append the Message-ID of every mail the gateway accepted (250 after DATA) to this file: exact accounting for crash tests")
 	flag.Parse()
+	var idsOut *os.File
+	if *idsFile != "" {
+		var e error
+		if idsOut, e = os.OpenFile(*idsFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(2)
+		}
+		defer idsOut.Close()
+	}
 
 	body := strings.Repeat("Daily statement line: balance, equity, margin. ", *size/46+1)[:*size]
 	var sent, failed, late, issued atomic.Int64
@@ -116,6 +126,7 @@ func main() {
 					scheduled = time.Now()
 				}
 				rcpt := fmt.Sprintf("u%04d@%s", 1+rng.Intn(*masks), *domain)
+				var mid string
 				err := func() error {
 					if c == nil || used >= *reuse {
 						closeConn()
@@ -141,7 +152,8 @@ func main() {
 					if e != nil {
 						return e
 					}
-					fmt.Fprintf(wr, "From: %s\r\nTo: %s\r\nSubject: statement\r\nMessage-ID: <%d.%d@loadgen.test>\r\n\r\n%s\r\n", *from, rcpt, time.Now().UnixNano(), rng.Int63(), body)
+					mid = fmt.Sprintf("%d.%d@loadgen.test", time.Now().UnixNano(), rng.Int63())
+					fmt.Fprintf(wr, "From: %s\r\nTo: %s\r\nSubject: statement\r\nMessage-ID: <%s>\r\n\r\n%s\r\n", *from, rcpt, mid, body)
 					return wr.Close()
 				}()
 				now := time.Now()
@@ -154,6 +166,11 @@ func main() {
 					continue
 				}
 				sent.Add(1)
+				if idsOut != nil {
+					mu.Lock()
+					fmt.Fprintln(idsOut, mid)
+					mu.Unlock()
+				}
 				ms := float64(now.Sub(scheduled).Microseconds()) / 1000
 				mu.Lock()
 				lat = append(lat, ms)
