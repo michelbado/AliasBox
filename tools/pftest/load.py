@@ -3,9 +3,12 @@
 Finds the highest rate that runs with NO failed mail, NO deferral, NO lost mail and NO latency hiccup on THIS host.
 Run as root:  python3 tools/pftest/load.py [quick]        (quick = shorter stages)
               python3 tools/pftest/load.py soak 450 300   (one long run at a fixed rate: memory, queue and log behaviour over time)
-              python3 tools/pftest/load.py real [mails]    (through the REAL relay of secrets/relay.env: its latency, drain rate per connection count, sustained 84 mails/s;
-                                                            it sends AT MOST [mails] mails in total, default 300, because free relay plans have a small monthly quota.
-                                                            More than 1000 needs ALIASBOX_LOAD_CONFIRM_QUOTA=yes)
+              python3 tools/pftest/load.py real [mails] [conns ...]
+                                                           (through the REAL relay of secrets/relay.env: its latency, the drain rate of a burst for EACH relay connection
+                                                            count in [conns] (ALIASBOX_RELAY_CONCURRENCY, default 20 and 60), then sustained 84 mails/s with the last one.
+                                                            Sends AT MOST [mails] mails in total, default 300, because free relay plans have a small monthly quota;
+                                                            more than 1000 needs ALIASBOX_LOAD_CONFIRM_QUOTA=yes. Example: real 600 20 40
+                                                            ALIASBOX_LOAD_PLAN_ONLY=1 prints the plan and exits without sending anything)
 Stages: closed loop (as fast as possible) with persistent connections and with one connection per mail, then open loop
 at fixed rates (a share of the measured maximum, and the 300,000/hour target), then a burst with a slow relay."""
 import json, os, re, shutil, signal, subprocess, sys, threading, time, urllib.request, urllib.error, http.cookiejar
@@ -30,6 +33,16 @@ env = dict(os.environ, ALIASBOX_DOMAINS="notify.maskdomain.local", ALIASBOX_HOST
 
 FROM = "alerts@platform.example"
 if REAL:
+    budget = int(sys.argv[2]) if len(sys.argv) > 2 else 300
+    CONCS = [int(x) for x in sys.argv[3:]] or [20, 60]
+    if not all(1 <= c <= 500 for c in CONCS): sys.exit("relay connection counts must be between 1 and 500")
+    if budget > 1000 and os.environ.get("ALIASBOX_LOAD_CONFIRM_QUOTA") != "yes":
+        sys.exit(f"{budget} mails is a lot for a relay account (free plans are often ~1000 mails a MONTH). Check your plan's quota, then set ALIASBOX_LOAD_CONFIRM_QUOTA=yes to go ahead.")
+    probe = min(60, max(20, budget // 5)); burst = min(1500, (budget - probe) // (len(CONCS) + 1)); rest = budget - probe - len(CONCS) * burst
+    print(f"relay test plan: mail budget {budget} (this is what counts against the relay's quota): {probe} latency probe + a burst of {burst} for each relay connection count {CONCS}"
+          + (f" + {rest} sustained at 84/s with {CONCS[-1]} connections" if rest >= 420 else " (budget too small for a sustained run)"))
+    if burst < 400: print(f"note: bursts of {burst} mails last only a few seconds at relay speed, so the rates are rough (the first seconds dominate); more mails per burst give a steadier number")
+    if os.environ.get("ALIASBOX_LOAD_PLAN_ONLY") == "1": sys.exit(0)
     creds = dict(l.strip().split("=", 1) for l in open(os.path.join(ROOT, "secrets", "relay.env")) if "=" in l and not l.startswith("#"))
     FROM = creds["RELAY_USER"]    # most relays only accept verified senders: use the login address as the From
     env.update(ALIASBOX_RELAY_HOST=f'{creds["RELAY_HOST"]}:{creds["RELAY_PORT"]}', ALIASBOX_RELAY_USER=creds["RELAY_USER"], ALIASBOX_RELAY_PASS=creds["RELAY_PASS"],
@@ -174,6 +187,8 @@ def stage(name, *args, expect_lag=False):
 
 def reconf(**over):
     e = dict(env, **over); r = sh("bash", os.path.join(ROOT, "deploy/postfix-config.sh"), f"{P}/etc", env=e); assert r.returncode == 0, r.stderr
+    if "ALIASBOX_RELAY_CONCURRENCY" in over:   # start at the full connection count: otherwise Postfix ramps up from 5 and a short burst measures the ramp, not the limit
+        sh("postconf", "-c", f"{P}/etc", "-e", f"smtp_initial_destination_concurrency={over['ALIASBOX_RELAY_CONCURRENCY']}")
     sh("postfix", "-c", f"{P}/etc", "reload"); time.sleep(2)
 
 def cleanup():
@@ -201,22 +216,17 @@ try:
     threading.Thread(target=sampler, args=(ab.pid,), daemon=True).start()
     print(f"host: {os.cpu_count()} cores, {int(open('/proc/meminfo').readline().split()[1])/1024:.0f} MB RAM | 1000 clients/masks | stages {D}s closed-loop, {DO}s open-loop | relay = {'the REAL relay' if REAL else 'local sink (instant)'}\n")
     if REAL:
-        budget = int(sys.argv[2]) if len(sys.argv) > 2 else 300
-        if budget > 1000 and os.environ.get("ALIASBOX_LOAD_CONFIRM_QUOTA") != "yes":
-            sys.exit(f"{budget} mails is a lot for a relay account (free plans are often ~1000 mails a MONTH). Check your plan's quota, then set ALIASBOX_LOAD_CONFIRM_QUOTA=yes to go ahead.")
-        probe = min(60, max(20, budget // 5)); burst = min(1500, (budget - probe) // 3); rest = budget - probe - 2 * burst
-        print(f"REAL relay mode: {creds['RELAY_HOST']}:{creds['RELAY_PORT']} (certificate verified), sender {FROM}")
-        print(f"mail budget {budget} (this is what counts against the relay's quota): {probe} latency probe + 2 x {burst} bursts" + (f" + {rest} sustained" if rest >= 420 else "") + "\n")
+        print(f"REAL relay mode: {creds['RELAY_HOST']}:{creds['RELAY_PORT']} (certificate verified), sender {FROM}\n")
         print(f"== R1. latency probe: {probe} mails at 5/s, relay connections = default 20")
         stage("latency probe 5/s", "-workers", 5, "-rate", 5, "-count", probe)
-        for conc in (20, 60):
+        for conc in CONCS:
             reconf(ALIASBOX_RELAY_CONCURRENCY=str(conc))
             print(f"\n== R2. burst of {burst} mails into the queue, then watch the relay drain it: relay connections = {conc}")
             stage(f"burst {burst} mails, {conc} relay conns", "-workers", 20, "-count", burst)
         if rest >= 420:
-            reconf(ALIASBOX_RELAY_CONCURRENCY="60")
-            print(f"\n== R3. sustained 84 mails/s (300,000/hour): {rest} mails (about {rest // 84} s), relay connections = 60")
-            stage(f"sustain 84/s, {rest} mails, 60 conns", "-workers", 20, "-rate", 84, "-count", rest)
+            reconf(ALIASBOX_RELAY_CONCURRENCY=str(CONCS[-1]))
+            print(f"\n== R3. sustained 84 mails/s (300,000/hour): {rest} mails (about {rest // 84} s), relay connections = {CONCS[-1]}")
+            stage(f"sustain 84/s, {rest} mails, {CONCS[-1]} conns", "-workers", 20, "-rate", 84, "-count", rest)
         else:
             print("\n(budget too small for a sustained 84 mails/s run: skipped)")
         print("\n==== SUMMARY (real relay) ====")
