@@ -38,6 +38,12 @@ Go tests: `go test ./...` (named below). `E2E` = `sudo python3 tools/pftest/e2e.
 | 2026-12-12 | C-004 | Schema migrations at startup (upgrade path); v2 drops the old queue table and adds search indexes | exercised by every Go test and E2E (fresh DB each run); upgrade from a v1 database not separately tested |
 | 2026-12-12 | C-003 | Dev tools: `tools/fakerelay` (SMTP sink), `tools/pftest/instance.sh` (private Postfix) | used by E2E / UI |
 
+## Observability (2026-12-12)
+
+| Date | ID | Item | Regression test |
+|------|----|------|-----------------|
+| 2026-12-12 | C-047 | HTTP access log: `LOG_DIR/access-YYYY-MM-DD.jsonl` (ip, actor, method, path, status, ms, bytes; never the query string, headers or bodies); 5xx also go to the service log; compressed/expired like the activity logs | Go: `TestAccessLogRecordsStatusActorAndNeverTheQuery`, `TestAccessLogFilesAreCompressedAndExpiredLikeActivityLogs` |
+
 ## Superseded by the Postfix migration
 
 The v0.1.0 in-process SMTP server, SQLite delivery queue/workers, spool encryption, SMTP AUTH for senders, and SQLite mail audit rows (items C-006, C-007, C-008, C-009 of the first version) were removed; their behaviour is now provided by Postfix and covered by C-030 to C-034.

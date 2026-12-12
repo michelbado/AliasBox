@@ -166,6 +166,9 @@ func maintainActLogs(dir string, retainDays, compressAfterDays int) {
 	for _, e := range ents {
 		m := actFileRe.FindStringSubmatch(e.Name())
 		if m == nil {
+			m = accessFileRe.FindStringSubmatch(e.Name()) // the HTTP access log is kept and compressed the same way
+		}
+		if m == nil {
 			continue
 		}
 		p := filepath.Join(dir, e.Name())

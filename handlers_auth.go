@@ -117,6 +117,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request, _ *Principal) (any, 
 	a.db.w.Exec(`UPDATE users SET last_login=? WHERE id=?`, now.Unix(), id)
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: tok, Path: "/", Expires: exp, HttpOnly: true, Secure: a.cfg.CookieSecure, SameSite: http.SameSiteStrictMode})
 	a.audit.LogSync(Event{Kind: "admin", Actor: in.Username, IP: ip, Action: "auth.login", Object: in.Username})
+	setActor(r, in.Username) // only successful logins: a failed attempt may contain a mistyped password
 	return map[string]any{"username": in.Username, "role": role, "must_change": must == 1}, nil
 }
 

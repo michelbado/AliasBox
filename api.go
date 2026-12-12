@@ -101,6 +101,7 @@ func (a *App) route(perm string, h handler) http.HandlerFunc {
 				writeJSON(w, 401, map[string]string{"error": "authentication required"})
 				return
 			}
+			setActor(r, p.actor())
 			if p.Must && r.URL.Path != "/api/v1/me/password" && r.URL.Path != "/api/v1/auth/logout" && r.URL.Path != "/api/v1/me" {
 				writeJSON(w, 403, map[string]string{"error": "password change required"})
 				return
@@ -220,7 +221,7 @@ func (a *App) newHTTPServer() *http.Server {
 		}
 		mux.ServeHTTP(w, r)
 	})
-	s := &http.Server{Addr: a.cfg.HTTPAddr, Handler: root, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+	s := &http.Server{Addr: a.cfg.HTTPAddr, Handler: a.withAccessLog(root), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second}
 	s.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13}
 	return s

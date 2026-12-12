@@ -43,6 +43,10 @@ Type an address, IP, sender or queue id and a date range (default 7 days, up to 
 
 Speed (4 cores, synthetic Postfix log of ~1 GB/day ≈ 1.3 M mails/day ≈ 54 k mails/hour; time to scan 8 days): **plain text 2.2 s, gzip 14 s**. gzip decompression is the bottleneck, so the newest `ALIASBOX_COMPRESS_AFTER_DAYS` (default 7) days stay plain. Rough planning for a 60-day search: `days × GB/day ÷ ~3 GB/s` plain, `÷ ~0.6 GB/s` gzip. At the full 300 k mails/hour sustained (~6 GB/day) a 60-day search of *everything* takes minutes; a result that hits the time limit says how far back it got (`searched_back_to`). A per-day token index that skips days an address never appeared in is on the backlog.
 
+## Observability
+
+- **Access log**: every HTTP request → `LOG_DIR/access-YYYY-MM-DD.jsonl` (time, client IP, signed-in user or API key, method, path, status, duration, bytes). It never contains query strings, headers, cookies or bodies (search terms and addresses travel there). Responses with status 5xx are also written to the service log (journald). Retention and compression follow `ALIASBOX_RETAIN_DAYS` / `ALIASBOX_COMPRESS_AFTER_DAYS`, like the activity logs.
+
 ## Security / privacy
 
 * Real destination addresses are AES-256-GCM encrypted in the database (key derived from `DATA/master.key` or `ALIASBOX_MASTER_KEY` — **back it up separately**). Postfix itself necessarily logs and queues real addresses in clear text; protect the disks (full-disk encryption) and the log directory (mode 0640/2770, group `aliasbox`).

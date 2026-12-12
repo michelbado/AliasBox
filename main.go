@@ -24,6 +24,7 @@ type App struct {
 	audit *Auditor
 	src   *Sources
 	act   *ActLog
+	acc   *AccessLog
 	cnt   *Counters
 	lg    *loginLimiter
 }
@@ -79,6 +80,7 @@ func main() {
 	if len(cfg.Domains) == 0 {
 		log.Fatal("ALIASBOX_DOMAINS is required (e.g. clients.example.com)")
 	}
+	a.acc = newAccessLog(cfg.LogDir)
 	if err := a.bootstrapAdmin(); err != nil {
 		log.Fatalf("bootstrap: %v", err)
 	}
@@ -142,6 +144,7 @@ func main() {
 	httpSrv.Shutdown(sc)
 	cancel()
 	au.Log(Event{Kind: "admin", Actor: "system", IP: "-", Action: "system.stop", Object: "aliasbox"})
+	a.acc.Close()
 	a.act.Close()
 	au.Close()
 	db.Close()
