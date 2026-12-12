@@ -700,7 +700,7 @@ func TestPostfixConfigRetryAndBurstSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	for k, want := range map[string]string{"minimal_backoff_time": "60s", "maximal_backoff_time": "600s", "queue_run_delay": "60s",
-		"smtp_destination_concurrency_limit": "20", "smtp_initial_destination_concurrency": "20", "queue_minfree": "536870912", "default_process_limit": "200", "smtpd_client_connection_count_limit": "100"} {
+		"smtp_destination_concurrency_limit": "20", "smtp_initial_destination_concurrency": "20", "queue_minfree": "536870912", "default_process_limit": "200", "smtpd_client_connection_count_limit": "50"} {
 		if g[k] != want {
 			t.Errorf("%s = %q, want %q", k, g[k], want)
 		}
