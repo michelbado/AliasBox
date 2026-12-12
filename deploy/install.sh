@@ -7,9 +7,12 @@ cd "$(dirname "$0")/.."
 command -v go >/dev/null || { echo "Go (1.24+) is needed to build"; exit 1; }
 
 # 1. packages (first install only)
-if ! command -v postconf >/dev/null || ! command -v rg >/dev/null; then
+# libsasl2-modules: Postfix needs it to log in at the relay (PLAIN/LOGIN); ca-certificates: to verify the relay's certificate
+need=""
+for pkg in postfix ripgrep sudo libsasl2-modules ca-certificates; do dpkg -s "$pkg" >/dev/null 2>&1 || need="$need $pkg"; done
+if [ -n "$need" ]; then
   echo "postfix postfix/main_mailer_type select Internet Site" | debconf-set-selections
-  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends postfix ripgrep sudo
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $need
 fi
 
 # 2. build

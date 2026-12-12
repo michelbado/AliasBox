@@ -144,7 +144,7 @@ crit < 5% or 1 GB. Host CPU, memory, network and disk IOPS are not collected: ru
 | `MAP_ADDR`, `POLICY_ADDR` | `127.0.0.1:9001`, `127.0.0.1:9002` | Postfix hook listeners. |
 | `SMTP_CHECK` | `127.0.0.1:25` | Where the health check probes Postfix. |
 | `SMTP_INTERFACES` | `all` | Postfix `inet_interfaces` for port 25. |
-| `RELAY_HOST`, `RELAY_USER`, `RELAY_PASS`, `RELAY_TLS` | `RELAY_TLS=encrypt` | Upstream relay (SMTP2GO `mail.smtp2go.com:587`), `encrypt` or `none`. |
+| `RELAY_HOST`, `RELAY_USER`, `RELAY_PASS`, `RELAY_TLS`, `RELAY_CA_FILE` | `RELAY_TLS=verify` | Upstream relay (SMTP2GO, e.g. `mail-eu.smtp2go.com:2525` or `mail.smtp2go.com:587`). `verify` = encrypted and the relay certificate is checked against `RELAY_CA_FILE` (default: the system CA bundle); `encrypt` = encrypted but not verified; `none` = lab only. The domain of every From address your platforms use must be verified at the relay: SMTP2GO checks the From header and bounces mail from unverified domains. |
 | `ENVELOPE_FROM` | | Envelope sender towards the relay (its domain must be verified there); bounce notices come back to it. |
 | `RELAY_CONCURRENCY`, `RELAY_RATE_DELAY`, `QUEUE_LIFETIME`, `MAX_MSG_BYTES` | 20, none, `1d`, 25 MB | Throughput and queue limits (Postfix). |
 | `LOG_DIR`, `MAIL_LOG` | `/var/log/aliasbox`, `/var/log/postfix/mail.log` | Log locations. |
@@ -179,7 +179,7 @@ All under `/api/v1`, `Authorization: Bearer abk_...` or the UI session cookie (s
 ## 12. Honest status
 
 Built and tested (Go tests, a real-Postfix end-to-end run with a fake relay including 3,000 messages at about 1.8 M/hour, and a browser run of the UI).
-**Not yet done**: test against the real SMTP2GO account (B-002), run the install script / systemd units / sudo rule on a clean host (B-020),
+**Not yet done**: delivery to real inboxes with a production relay account (B-043; the relay itself was tested with a sandbox account), run the install script / systemd units / sudo rule on a clean host (B-020),
 hour-long throughput test (B-005), crash/restart tests (B-004). Known limits: sender authentication is by IP only, no 2FA, no bounce/DSN
 processing, a 60-day search at sustained full volume takes minutes without a token index (B-018), disabling a single alias does not cancel
 already queued mail (B-025), log files are not tamper-evident (B-023).

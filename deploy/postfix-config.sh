@@ -13,7 +13,7 @@ PC=(postconf -c "$CD")
 MAP="${ALIASBOX_MAP_ADDR:-127.0.0.1:9001}"
 POL="${ALIASBOX_POLICY_ADDR:-127.0.0.1:9002}"
 MAILLOG="${ALIASBOX_MAIL_LOG:-/var/log/postfix/mail.log}"
-RELAY_TLS="${ALIASBOX_RELAY_TLS:-encrypt}"     # encrypt | none (dev only)
+RELAY_TLS="${ALIASBOX_RELAY_TLS:-verify}"      # verify (default: encrypted AND the relay certificate is checked) | encrypt (encrypted, certificate NOT checked) | none (dev only)
 DOMAINS_SP="${ALIASBOX_DOMAINS//,/ }"
 RELAYHOST="[${ALIASBOX_RELAY_HOST%:*}]:${ALIASBOX_RELAY_HOST##*:}"
 
@@ -50,6 +50,7 @@ apply "relayhost=$RELAYHOST" \
       "sender_canonical_classes=envelope_sender" \
       "sender_canonical_maps=regexp:{ { /./ $ALIASBOX_ENVELOPE_FROM } }" \
       "smtp_tls_security_level=$RELAY_TLS" \
+      "smtp_tls_CAfile=${ALIASBOX_RELAY_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}" \
       "smtp_tls_loglevel=1" \
       "smtp_destination_concurrency_limit=${ALIASBOX_RELAY_CONCURRENCY:-20}" \
       "smtp_destination_rate_delay=${ALIASBOX_RELAY_RATE_DELAY:-0s}" \

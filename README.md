@@ -70,7 +70,7 @@ journalctl -u aliasbox | grep -A3 "FIRST RUN"      # one-time admin password
 ```
 Re-running the script is the upgrade (database migrations are automatic; a snapshot is taken if `sqlite3` is installed). Lost admin password: `sudo -u aliasbox env $(xargs < /etc/aliasbox/aliasbox.env) aliasbox reset-password admin`.
 
-DNS: MX of each masking domain → this host, port 25 reachable by your platforms. At the relay: verify the sender domain of `ALIASBOX_ENVELOPE_FROM`. Add each platform's IP under Sources.
+DNS: MX of each masking domain → this host, port 25 reachable by your platforms. At the relay (SMTP2GO: *Sending > Verified Senders*): verify the domain of `ALIASBOX_ENVELOPE_FROM` **and the domain of every From address your platforms use**. SMTP2GO checks the From *header* (AliasBox leaves headers untouched), and answers `550 From header sender domain not verified` otherwise, which bounces the mail. The link to the relay is encrypted and the relay certificate is verified by default (`ALIASBOX_RELAY_TLS=verify`). Add each platform's IP under Sources.
 
 ## API (JSON, `/api/v1`, `Authorization: Bearer abk_…` or UI session cookie)
 
@@ -98,7 +98,7 @@ The harness runs a private Postfix instance under `/var/tmp` on non-standard por
 
 ## Honest limits
 
-* Not yet tested against the real SMTP2GO account, nor the install script / systemd unit / sudo rule on a clean host.
+* Tested against a SANDBOX SMTP2GO account (accepts, never delivers) but not yet delivering to real inboxes with a production account, nor the install script / systemd unit / sudo rule on a clean host.
 * Log search over 60 days at the full 300 k/hour is slow without an index (see above).
 * No SMTP AUTH for senders (IP allowlist only), no 2FA, no DSN/bounce webhook processing, no outbound DKIM (the relay signs).
 * Postfix bounce notices for undeliverable mail go to `ALIASBOX_ENVELOPE_FROM`; make sure that mailbox exists or is handled at the relay.
