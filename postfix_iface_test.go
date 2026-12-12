@@ -2,6 +2,9 @@ package main
 
 import (
 	"bufio"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -147,5 +150,69 @@ func TestAuditChainDetectsTamper(t *testing.T) {
 	a.db.w.Exec(`DELETE FROM audit WHERE id=5`)
 	if r, _ := a.audit.Verify(); r.OK {
 		t.Fatal("deleted row not detected")
+	}
+}
+
+// Any SMTP relay must work, not one provider: STARTTLS (587/2525) and implicit TLS (465), with certificate
+// verification by default, and a relay without a login.
+func TestPostfixConfigSupportsStartTLSAndImplicitTLSRelays(t *testing.T) {
+	postconf, err := exec.LookPath("postconf")
+	if err != nil {
+		t.Skip("postconf not installed")
+	}
+	cases := []struct {
+		name                                  string
+		env                                   []string
+		level, wrapper, relayhost, sasl, host string
+	}{
+		{"STARTTLS 587 (default: verified)", []string{"ALIASBOX_RELAY_HOST=smtp-relay.example.net:587", "ALIASBOX_RELAY_USER=u", "ALIASBOX_RELAY_PASS=p"}, "verify", "no", "[smtp-relay.example.net]:587", "yes", ""},
+		{"STARTTLS 2525", []string{"ALIASBOX_RELAY_HOST=smtp.example.org:2525", "ALIASBOX_RELAY_USER=u", "ALIASBOX_RELAY_PASS=p"}, "verify", "no", "[smtp.example.org]:2525", "yes", ""},
+		{"implicit TLS on 465 is detected", []string{"ALIASBOX_RELAY_HOST=smtp.example.com:465", "ALIASBOX_RELAY_USER=u", "ALIASBOX_RELAY_PASS=p"}, "verify", "yes", "[smtp.example.com]:465", "yes", ""},
+		{"implicit TLS forced on another port", []string{"ALIASBOX_RELAY_HOST=smtp.example.com:2465", "ALIASBOX_RELAY_TLS_WRAPPER=yes", "ALIASBOX_RELAY_USER=u", "ALIASBOX_RELAY_PASS=p"}, "verify", "yes", "[smtp.example.com]:2465", "yes", ""},
+		{"STARTTLS forced on 465", []string{"ALIASBOX_RELAY_HOST=smtp.example.com:465", "ALIASBOX_RELAY_TLS_WRAPPER=no"}, "verify", "no", "[smtp.example.com]:465", "no", ""},
+		{"relay without a login (allow-listed by IP)", []string{"ALIASBOX_RELAY_HOST=relay.example.com:587"}, "verify", "no", "[relay.example.com]:587", "no", ""},
+		{"encrypted but not verified", []string{"ALIASBOX_RELAY_HOST=relay.example.com:587", "ALIASBOX_RELAY_TLS=encrypt"}, "encrypt", "no", "[relay.example.com]:587", "no", ""},
+		{"lab: no TLS ignores wrapper mode", []string{"ALIASBOX_RELAY_HOST=127.0.0.1:2626", "ALIASBOX_RELAY_TLS=none", "ALIASBOX_RELAY_TLS_WRAPPER=yes"}, "none", "no", "[127.0.0.1]:2626", "no", ""},
+	}
+	for _, c := range cases {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			os.WriteFile(filepath.Join(dir, "main.cf"), []byte("queue_directory = "+dir+"\n"), 0o644)
+			cmd := exec.Command("bash", "deploy/postfix-config.sh", dir)
+			cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "ALIASBOX_DOMAINS=mask.example.test", "ALIASBOX_HOSTNAME=mx.example.test", "ALIASBOX_ENVELOPE_FROM=bounce@example.test"}, c.env...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("%s: config script failed: %v\n%s", c.name, err, out)
+				return
+			}
+			get := func(k string) string {
+				out, _ := exec.Command(postconf, "-c", dir, "-h", k).Output()
+				return strings.TrimSpace(string(out))
+			}
+			if got := get("smtp_tls_security_level"); got != c.level {
+				t.Errorf("%s: security level %q, want %q", c.name, got, c.level)
+			}
+			if got := get("smtp_tls_wrappermode"); got != c.wrapper {
+				t.Errorf("%s: wrappermode %q, want %q", c.name, got, c.wrapper)
+			}
+			if got := get("relayhost"); got != c.relayhost {
+				t.Errorf("%s: relayhost %q, want %q", c.name, got, c.relayhost)
+			}
+			if got := get("smtp_sasl_auth_enable"); got != c.sasl {
+				t.Errorf("%s: sasl %q, want %q", c.name, got, c.sasl)
+			}
+			if c.level != "none" && get("smtp_tls_CAfile") == "" {
+				t.Errorf("%s: no CA file configured, certificates cannot be verified", c.name)
+			}
+		})
+	}
+	// a bad value is refused instead of silently ignored
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "main.cf"), []byte("queue_directory = "+dir+"\n"), 0o644)
+	cmd := exec.Command("bash", "deploy/postfix-config.sh", dir)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ALIASBOX_DOMAINS=m.example.test", "ALIASBOX_HOSTNAME=mx.example.test", "ALIASBOX_ENVELOPE_FROM=b@example.test", "ALIASBOX_RELAY_HOST=r.example.com:587", "ALIASBOX_RELAY_TLS_WRAPPER=maybe"}
+	if err := cmd.Run(); err == nil {
+		t.Error("ALIASBOX_RELAY_TLS_WRAPPER=maybe must be refused")
 	}
 }

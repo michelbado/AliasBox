@@ -8,7 +8,7 @@ finished work and its regression tests in [COMPLETED.md](../COMPLETED.md).
 
 A **mail masking gateway** for a platform that must not store its clients' real e-mail addresses. The platform stores and uses
 `123@clients.example.com`; AliasBox receives that mail and forwards it to the client's real address(es) through an upstream
-SMTP relay (SMTP2GO). Replies are not handled: the platform sets a `Reply-To` that points elsewhere.
+SMTP relay of your choice (SMTP2GO, Brevo, Amazon SES, Mailgun, your own smarthost, ...). Replies are not handled: the platform sets a `Reply-To` that points elsewhere.
 
 * One client can have many masked addresses; one masked address can fan out to many real addresses (Gmail + Hotmail, ...).
 * A client can be disabled: mail is accepted (the sender sees success), **not delivered**, and the event is logged.
@@ -18,7 +18,7 @@ SMTP relay (SMTP2GO). Replies are not handled: the platform sets a `Reply-To` th
 ## 2. Architecture
 
 ```
- platform --SMTP :25--> [ Postfix ] --SMTP :587 STARTTLS--> SMTP2GO --> real inboxes
+ platform --SMTP :25--> [ Postfix ] --SMTP :587/:2525 STARTTLS or :465 TLS--> your relay --> real inboxes
                           |    ^
         socketmap :9001   |    |   policy :9002          (loopback only)
    "where does alias go?" v    | "may this IP send? is the recipient known?"
@@ -34,7 +34,7 @@ SMTP relay (SMTP2GO). Replies are not handled: the platform sets a `Reply-To` th
 | **AliasBox service** (one static Go binary, no CGO, no Docker) | Answers Postfix's two questions (alias lookup, sender policy), serves the REST API and the web UI, owns users/roles/audit/log search. | `aliasbox.service`, user `aliasbox` |
 | **SQLite** (embedded, WAL mode) | Clients, masked addresses, encrypted destinations, users, sessions, API keys, allowed sources, admin audit chain. | inside AliasBox |
 | **ripgrep** (`rg`) | Fast log search over 60+ days; a built-in Go scanner is the fallback. | spawned by AliasBox |
-| **SMTP2GO** (or any SMTP relay) | Delivers to the real inboxes. | external |
+| **SMTP relay** (SMTP2GO, Brevo, Amazon SES, Mailgun, ...) | Delivers to the real inboxes. Any provider that accepts authenticated SMTP submission works. | external |
 | **systemd timer** `aliasbox-logs.timer` | Runs `postfix logrotate` daily at 00:00:05. | systemd |
 | **sudo rule** `/etc/sudoers.d/aliasbox` + helper `/usr/local/sbin/aliasbox-queue` | The service user may run only that root-owned helper through sudo. The helper accepts exactly four forms (`list`, `retry <id>`, `delete <id>`, `delete-stdin`), validates every argument and then runs `postqueue -j`, `postqueue -i <id>`, `postsuper -d <id>` or `postsuper -d -`. No other option (for example `-c`) can reach Postfix's root-run tools. | sudo |
 
@@ -48,7 +48,7 @@ AliasBox is **not** an open relay: only configured source IPs may send, only to 
 | **8080** | `0.0.0.0` (`ALIASBOX_HTTP_ADDR`) | HTTP (HTTPS if `HTTP_CERT`/`HTTP_KEY` set, TLS 1.3 only) | admins (UI), platforms and scripts (API), Prometheus (`/metrics`) | Plain HTTP by default: put TLS in front (or set cert/key) and firewall it. |
 | **9001** | `127.0.0.1` | Postfix socketmap | Postfix only | **Never expose**: no authentication. |
 | **9002** | `127.0.0.1` | Postfix policy | Postfix only | **Never expose**: no authentication. |
-| **587** (outbound) | n/a | SMTP + STARTTLS (SASL login) | Postfix to the relay | Outbound only (SMTP2GO also accepts 2525/465). |
+| **587** or **2525** or **465** (outbound) | n/a | SMTP + STARTTLS (587, 2525) or implicit TLS (465), SASL login | Postfix to the relay | Outbound only. The port is whatever your relay offers (`ALIASBOX_RELAY_HOST`). |
 
 ## 4. Features
 
@@ -144,7 +144,7 @@ crit < 5% or 1 GB. Host CPU, memory, network and disk IOPS are not collected: ru
 | `MAP_ADDR`, `POLICY_ADDR` | `127.0.0.1:9001`, `127.0.0.1:9002` | Postfix hook listeners. |
 | `SMTP_CHECK` | `127.0.0.1:25` | Where the health check probes Postfix. |
 | `SMTP_INTERFACES` | `all` | Postfix `inet_interfaces` for port 25. |
-| `RELAY_HOST`, `RELAY_USER`, `RELAY_PASS`, `RELAY_TLS`, `RELAY_CA_FILE` | `RELAY_TLS=verify` | Upstream relay (SMTP2GO, e.g. `mail-eu.smtp2go.com:2525` or `mail.smtp2go.com:587`). `verify` = encrypted and the relay certificate is checked against `RELAY_CA_FILE` (default: the system CA bundle); `encrypt` = encrypted but not verified; `none` = lab only. The domain of every From address your platforms use must be verified at the relay: SMTP2GO checks the From header and bounces mail from unverified domains. |
+| `RELAY_HOST`, `RELAY_USER`, `RELAY_PASS`, `RELAY_TLS`, `RELAY_TLS_WRAPPER`, `RELAY_CA_FILE` | `RELAY_TLS=verify` | Upstream relay as `host:port` (see *Relay compatibility* below). `RELAY_USER`/`RELAY_PASS` may be empty for a relay that allow-lists by IP. `verify` = encrypted and the relay certificate is checked against `RELAY_CA_FILE` (default: the system CA bundle); `encrypt` = encrypted but not verified; `none` = lab only. `RELAY_TLS_WRAPPER` = `yes` for implicit TLS (automatic on port 465), `no` for STARTTLS. |
 | `ENVELOPE_FROM` | | Envelope sender towards the relay (its domain must be verified there); bounce notices come back to it. |
 | `RELAY_CONCURRENCY`, `RELAY_RATE_DELAY`, `QUEUE_LIFETIME`, `MAX_MSG_BYTES` | 20, none, `1d`, 25 MB | Throughput and queue limits (Postfix). |
 | `LOG_DIR`, `MAIL_LOG` | `/var/log/aliasbox`, `/var/log/postfix/mail.log` | Log locations. |
@@ -166,6 +166,20 @@ All under `/api/v1`, `Authorization: Bearer abk_...` or the UI session cookie (s
 | Queue | `GET /queue`, `POST /queue/{id}/retry`, `POST /queue/{id}/cancel` |
 | Admin | `/users`, `/sources`, `/apikeys`, `/trusted-logins` (superadmin) |
 | Status | `GET /stats`, `GET /health`; outside `/api/v1`: `GET /healthz`, `GET /metrics` |
+
+### Relay compatibility
+
+AliasBox talks to any provider that accepts authenticated SMTP submission; nothing in it is specific to one. What every relay has to offer, and where providers differ:
+
+| Topic | What to do |
+|---|---|
+| Connection | `ALIASBOX_RELAY_HOST=host:port`. STARTTLS on 587 or 2525 works out of the box; port 465 (implicit TLS) is detected automatically, or set `ALIASBOX_RELAY_TLS_WRAPPER=yes`. Check your provider's documentation for the host and port. |
+| Login | SMTP AUTH PLAIN or LOGIN (`ALIASBOX_RELAY_USER` / `ALIASBOX_RELAY_PASS`); leave both empty for a relay that allow-lists by IP. Some providers use an API key or "SMTP key" as the password and the account name or a fixed word as the user name. |
+| Certificate | Verified by default against the system CA bundle. Use `encrypt` only if a provider's certificate cannot be verified. |
+| Verified senders | Most providers refuse unverified senders. Which address they check differs: the **From header** (then every From address your platforms use must be verified), the **envelope sender** (`ALIASBOX_ENVELOPE_FROM`), or both. Verify the whole domain where the provider allows it, so a new platform sender address needs no extra step. |
+| Limits | Message size (AliasBox allows 25 MB by default, `ALIASBOX_MAX_MSG_BYTES`), sending rate and daily quotas differ per provider. Tune `ALIASBOX_RELAY_CONCURRENCY` and `ALIASBOX_RELAY_RATE_DELAY`; temporary refusals (4xx) are retried by Postfix, permanent ones (5xx) bounce to `ALIASBOX_ENVELOPE_FROM`. |
+| Bounces | Undeliverable-mail notices (DSNs) come back to `ALIASBOX_ENVELOPE_FROM`; make sure that mailbox exists (B-024). Provider webhooks are not used. |
+| Try it | Put the credentials in `secrets/relay.env` (gitignored; keys `RELAY_HOST`, `RELAY_PORT`, `RELAY_USER`, `RELAY_PASS`) and run `sudo python3 tools/pftest/relay.py` to send one message through your provider and see its answer. Use a sandbox or test account if your provider has one. |
 
 ## 11. Operations
 

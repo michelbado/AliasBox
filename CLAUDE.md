@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-AliasBox is a mail-masking gateway: platforms send to `alias@<masking domain>` and the mail reaches the client's real address(es) through an upstream relay (SMTP2GO). **Postfix** does SMTP, queue, retries and relay; the Go service in this repo (package `main`, flat layout, SQLite, embedded web UI) is what Postfix asks for alias lookups and sender policy, plus the API/UI/audit/log search. `README.md` has behaviour tables, API list, install steps and measured numbers.
+AliasBox is a mail-masking gateway: platforms send to `alias@<masking domain>` and the mail reaches the client's real address(es) through an upstream SMTP relay (any provider: SMTP2GO, Brevo, Amazon SES, Mailgun, ...). **Postfix** does SMTP, queue, retries and relay; the Go service in this repo (package `main`, flat layout, SQLite, embedded web UI) is what Postfix asks for alias lookups and sender policy, plus the API/UI/audit/log search. `README.md` has behaviour tables, API list, install steps and measured numbers.
 
 ## Work tracking
 

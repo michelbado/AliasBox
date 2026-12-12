@@ -1,9 +1,9 @@
 # AliasBox
 
-Mail masking gateway. **Full description (components, ports, features, roles, logs and retention, configuration): [docs/GUIDE.md](docs/GUIDE.md).** Your platforms keep `123@clients.example.com`; AliasBox makes sure the mail reaches the client's real address(es) through an upstream relay (SMTP2GO).
+Mail masking gateway. **Full description (components, ports, features, roles, logs and retention, configuration): [docs/GUIDE.md](docs/GUIDE.md).** Your platforms keep `123@clients.example.com`; AliasBox makes sure the mail reaches the client's real address(es) through an upstream SMTP relay of your choice (SMTP2GO, Brevo, Amazon SES, Mailgun, your own smarthost, ...).
 
 ```
-platform --SMTP--> [ Postfix ] --SMTP--> SMTP2GO --> real inboxes
+platform --SMTP--> [ Postfix ] --SMTP--> your relay --> real inboxes
                      |   ^  
    socketmap: alias -> destinations      policy: who may send, log decisions
                      v   |
@@ -70,7 +70,7 @@ journalctl -u aliasbox | grep -A3 "FIRST RUN"      # one-time admin password
 ```
 Re-running the script is the upgrade (database migrations are automatic; a snapshot is taken if `sqlite3` is installed). Lost admin password: `sudo -u aliasbox env $(xargs < /etc/aliasbox/aliasbox.env) aliasbox reset-password admin`.
 
-DNS: MX of each masking domain → this host, port 25 reachable by your platforms. At the relay (SMTP2GO: *Sending > Verified Senders*): verify the domain of `ALIASBOX_ENVELOPE_FROM` **and the domain of every From address your platforms use**. SMTP2GO checks the From *header* (AliasBox leaves headers untouched), and answers `550 From header sender domain not verified` otherwise, which bounces the mail. The link to the relay is encrypted and the relay certificate is verified by default (`ALIASBOX_RELAY_TLS=verify`). Add each platform's IP under Sources.
+DNS: MX of each masking domain → this host, port 25 reachable by your platforms. At the relay: verify the sender domain(s) the way your provider requires. Most providers accept mail only from senders they have verified, and they differ in what they check: some the **From header** (AliasBox leaves headers untouched, so every From address your platforms use must be verified), some the **envelope sender** (`ALIASBOX_ENVELOPE_FROM`), some both. Unverified senders are refused (for example `550 From header sender domain not verified`), which bounces the mail. See "Relay compatibility" in `docs/GUIDE.md`. The link to the relay is encrypted and the relay certificate is verified by default (`ALIASBOX_RELAY_TLS=verify`). Add each platform's IP under Sources.
 
 ## API (JSON, `/api/v1`, `Authorization: Bearer abk_…` or UI session cookie)
 
@@ -98,7 +98,7 @@ The harness runs a private Postfix instance under `/var/tmp` on non-standard por
 
 ## Honest limits
 
-* Tested against a SANDBOX SMTP2GO account (accepts, never delivers) but not yet delivering to real inboxes with a production account, nor the install script / systemd unit / sudo rule on a clean host.
+* Tested against one provider's sandbox account (accepts, never delivers); not yet tested delivering to real inboxes with a production account, nor with other providers, nor the install script / systemd unit / sudo rule on a clean host.
 * Log search over 60 days at the full 300 k/hour is slow without an index (see above).
 * No SMTP AUTH for senders (IP allowlist only), no 2FA, no DSN/bounce webhook processing, no outbound DKIM (the relay signs).
 * Postfix bounce notices for undeliverable mail go to `ALIASBOX_ENVELOPE_FROM`; make sure that mailbox exists or is handled at the relay.

@@ -16,6 +16,12 @@ MAILLOG="${ALIASBOX_MAIL_LOG:-/var/log/postfix/mail.log}"
 RELAY_TLS="${ALIASBOX_RELAY_TLS:-verify}"      # verify (default: encrypted AND the relay certificate is checked) | encrypt (encrypted, certificate NOT checked) | none (dev only)
 DOMAINS_SP="${ALIASBOX_DOMAINS//,/ }"
 RELAYHOST="[${ALIASBOX_RELAY_HOST%:*}]:${ALIASBOX_RELAY_HOST##*:}"
+# Implicit TLS ("SMTPS", usually port 465: the connection is encrypted from the first byte) instead of STARTTLS (587/2525).
+# Automatic for port 465; force with ALIASBOX_RELAY_TLS_WRAPPER=yes|no for providers that use another port.
+RELAY_PORT="${ALIASBOX_RELAY_HOST##*:}"
+if [ -z "${ALIASBOX_RELAY_TLS_WRAPPER:-}" ]; then [ "$RELAY_PORT" = "465" ] && WRAPPER=yes || WRAPPER=no; else WRAPPER="$ALIASBOX_RELAY_TLS_WRAPPER"; fi
+case "$WRAPPER" in yes|no) ;; *) echo "ALIASBOX_RELAY_TLS_WRAPPER must be yes or no" >&2; exit 2;; esac
+[ "$RELAY_TLS" = none ] && WRAPPER=no
 
 apply() { "${PC[@]}" -e "$@"; }
 
@@ -51,6 +57,7 @@ apply "relayhost=$RELAYHOST" \
       "sender_canonical_maps=regexp:{ { /./ $ALIASBOX_ENVELOPE_FROM } }" \
       "smtp_tls_security_level=$RELAY_TLS" \
       "smtp_tls_CAfile=${ALIASBOX_RELAY_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}" \
+      "smtp_tls_wrappermode=$WRAPPER" \
       "smtp_tls_loglevel=1" \
       "smtp_destination_concurrency_limit=${ALIASBOX_RELAY_CONCURRENCY:-20}" \
       "smtp_destination_rate_delay=${ALIASBOX_RELAY_RATE_DELAY:-0s}" \

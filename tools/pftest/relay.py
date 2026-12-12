@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Real-relay test (BACKLOG B-002): platform -> real Postfix (private instance) -> AliasBox -> the REAL SMTP2GO relay.
-Credentials come from secrets/smtp2go.env (gitignored): SMTP2GO_HOST, SMTP2GO_PORT, SMTP2GO_USER, SMTP2GO_PASS.
-Only generic sample addresses are used. Use a SANDBOX relay account (it accepts mail but delivers nothing).
-Run as root:  python3 tools/pftest/smtp2go.py [count]      (count = messages to send, default 1)
+"""Real-relay test (BACKLOG B-002): platform -> real Postfix (private instance) -> AliasBox -> a REAL SMTP relay (any provider).
+Credentials come from secrets/relay.env (gitignored): RELAY_HOST, RELAY_PORT, RELAY_USER, RELAY_PASS (RELAY_USER/RELAY_PASS may be empty for a relay that allow-lists by IP).
+Only generic sample addresses are used. Use a SANDBOX/test account of your provider if it has one (accepts mail but delivers nothing).
+Run as root:  python3 tools/pftest/relay.py [count]      (count = messages to send, default 1)
 Env overrides: MASK_DOMAIN (default notify.maskdomain.local), MASK_ALIAS (local part of the masked address, default mask1), SHOW=1 (hold the message in the Postfix queue first, print the exact message and envelope, then release it), TEST_FROM (From header of the test mail, default = the SMTP user; its domain must be verified at the relay), ALIASBOX_ENVELOPE_FROM (default = the SMTP user), ALIASBOX_RELAY_TLS (verify|encrypt, default verify), RCPT_REAL (destination)."""
 import json, os, re, shutil, signal, smtplib, subprocess, sys, time, urllib.request, urllib.error, http.cookiejar
 
 ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", ".."))
-P = "/var/tmp/aliasbox-smtp2go"
+P = "/var/tmp/aliasbox-relay"
 SMTP, HTTP, MAPP, POLP = 2529, 8082, 9021, 9022
 PW = "a-Very-Long-Passw0rd!"
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 1
@@ -20,19 +20,20 @@ def check(name, cond, extra=""):
 def sh(*a, **k): return subprocess.run(a, capture_output=True, text=True, **k)
 
 try:
-    creds = dict(l.strip().split("=", 1) for l in open(os.path.join(ROOT, "secrets", "smtp2go.env")) if "=" in l and not l.startswith("#"))
+    creds = dict(l.strip().split("=", 1) for l in open(os.path.join(ROOT, "secrets", "relay.env")) if "=" in l and not l.startswith("#"))
 except FileNotFoundError:
-    sys.exit("secrets/smtp2go.env not found (SMTP2GO_HOST, SMTP2GO_PORT, SMTP2GO_USER, SMTP2GO_PASS)")
+    sys.exit("secrets/relay.env not found (RELAY_HOST, RELAY_PORT, RELAY_USER, RELAY_PASS)")
 REAL = os.environ.get("RCPT_REAL", "real1@email.local")
-# SMTP2GO checks the domain of the From HEADER (not the envelope sender): it must be a verified sender at the relay.
-FROM = os.environ.get("TEST_FROM", creds["SMTP2GO_USER"])
+# Most relays only accept senders they have verified: some check the From HEADER, some the envelope sender, some both.
+# Use an address of a domain/sender verified at your relay (default: the relay login, which is usually an e-mail address).
+FROM = os.environ.get("TEST_FROM", creds["RELAY_USER"])
 MASK_DOMAIN = os.environ.get("MASK_DOMAIN", "notify.maskdomain.local")
 MASK_ALIAS = os.environ.get("MASK_ALIAS", "mask1")
 MASK = f"{MASK_ALIAS}@{MASK_DOMAIN}"
 SHOW = os.environ.get("SHOW") == "1"
 env = dict(os.environ, ALIASBOX_DOMAINS=os.environ.get("MASK_DOMAIN", "notify.maskdomain.local"), ALIASBOX_HOSTNAME="mx.test.local",
-           ALIASBOX_ENVELOPE_FROM=os.environ.get("ALIASBOX_ENVELOPE_FROM", creds["SMTP2GO_USER"]),
-           ALIASBOX_RELAY_HOST=f'{creds["SMTP2GO_HOST"]}:{creds["SMTP2GO_PORT"]}', ALIASBOX_RELAY_USER=creds["SMTP2GO_USER"], ALIASBOX_RELAY_PASS=creds["SMTP2GO_PASS"],
+           ALIASBOX_ENVELOPE_FROM=os.environ.get("ALIASBOX_ENVELOPE_FROM", creds["RELAY_USER"]),
+           ALIASBOX_RELAY_HOST=f'{creds["RELAY_HOST"]}:{creds["RELAY_PORT"]}', ALIASBOX_RELAY_USER=creds["RELAY_USER"], ALIASBOX_RELAY_PASS=creds["RELAY_PASS"],
            ALIASBOX_RELAY_TLS=os.environ.get("ALIASBOX_RELAY_TLS", "verify"),
            ALIASBOX_MAIL_LOG=f"{P}/log/mail.log", ALIASBOX_DATA=f"{P}/ab/data", ALIASBOX_LOG_DIR=f"{P}/ab/log", ALIASBOX_COOKIE_SECURE="false",
            ALIASBOX_SMTP_CHECK=f"127.0.0.1:{SMTP}", ALIASBOX_POSTFIX_CONFIG_DIR=f"{P}/etc", ALIASBOX_HTTP_ADDR=f"127.0.0.1:{HTTP}",
@@ -94,7 +95,7 @@ try:
     for l in L[:10]: print(re.sub(r"^\S+ \S+ \S+ ", "", l))
     sentok = [l for l in L if "status=sent" in l]
     check("relay accepted every message (status=sent)", len(sentok) == N, f"{len(sentok)}/{N}")
-    check("delivered via the SMTP2GO host", all(creds["SMTP2GO_HOST"] in l for l in sentok) and bool(sentok))
+    check("delivered via the configured relay host", all(creds["RELAY_HOST"] in l for l in sentok) and bool(sentok))
     check("relay answered 250", all(" 250 " in l or "(250" in l for l in sentok) and bool(sentok))
     full = log()
     want_tls = "Verified TLS connection established" if env["ALIASBOX_RELAY_TLS"] == "verify" else "TLS connection established"
@@ -102,7 +103,7 @@ try:
     print("TLS to the relay:", [re.sub(r"^\S+ \S+ \S+ ", "", l) for l in full.splitlines() if "TLS connection established" in l][:1])
     check("no SASL authentication failure", "SASL authentication failed" not in full and "No worthy mechs" not in full, [l for l in full.splitlines() if "SASL" in l][:2])
     check("envelope sender rewritten to the configured sender", f"from=<{env['ALIASBOX_ENVELOPE_FROM']}>" in full)
-    check("the relay password is not in any log", creds["SMTP2GO_PASS"] not in full and creds["SMTP2GO_PASS"] not in open(f"{P}/ab.log").read())
+    check("the relay password is not in any log", creds["RELAY_PASS"] not in full and creds["RELAY_PASS"] not in open(f"{P}/ab.log").read())
     print(f"\nelapsed {time.time()-t0:.1f}s for {N} message(s)")
 finally:
     cleanup()
