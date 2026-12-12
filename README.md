@@ -1,6 +1,6 @@
 # AliasBox
 
-Mail masking gateway. Your platforms keep `123@clients.example.com`; AliasBox makes sure the mail reaches the client's real address(es) through an upstream relay (SMTP2GO).
+Mail masking gateway. **Full description (components, ports, features, roles, logs and retention, configuration): [docs/GUIDE.md](docs/GUIDE.md).** Your platforms keep `123@clients.example.com`; AliasBox makes sure the mail reaches the client's real address(es) through an upstream relay (SMTP2GO).
 
 ```
 platform --SMTP--> [ Postfix ] --SMTP--> SMTP2GO --> real inboxes
@@ -41,7 +41,7 @@ platform --SMTP--> [ Postfix ] --SMTP--> SMTP2GO --> real inboxes
 
 Type an address, IP, sender or queue id and a date range (default 7 days, up to `ALIASBOX_RETAIN_DAYS`, 60 is fine). AliasBox greps the Postfix log and its own activity log with **ripgrep** (fixed-string, case-insensitive, parallel, reads `.gz`), collects the queue ids of the hits and fetches the complete history of each message (also from neighbouring days, because a message can span midnight). Result per message: time, queue id, client IP, original sender, masked address → real address, status and the relay's answer, plus the raw lines. Searching is audited. Roles without address-reveal see real addresses masked in results and may only search for a complete address, an IP or a queue id (matched as whole tokens), so they cannot probe real addresses with partial text; the same applies to the queue filter.
 
-Speed (4 cores, synthetic Postfix log of ~1 GB/day ≈ 1.3 M mails/day ≈ 54 k mails/hour; time to scan 8 days): **plain text 2.2 s, gzip 14 s**. gzip decompression is the bottleneck, so the newest `ALIASBOX_COMPRESS_AFTER_DAYS` (default 7) days stay plain. Rough planning for a 60-day search: `days × GB/day ÷ ~3 GB/s` plain, `÷ ~0.6 GB/s` gzip. At the full 300 k mails/hour sustained (~6 GB/day) a 60-day search of *everything* takes minutes; a result that hits the time limit says how far back it got (`searched_back_to`). A per-day token index that skips days an address never appeared in is on the backlog.
+Speed (4 cores, synthetic Postfix log of ~1 GB/day ≈ 1.3 M mails/day ≈ 54 k mails/hour; time to scan 8 days): **plain text 2.2 s, gzip 14 s**. gzip decompression is the bottleneck, so the newest `ALIASBOX_COMPRESS_AFTER_DAYS` (default 3) days stay plain. Rough planning for a 60-day search: `days × GB/day ÷ ~3 GB/s` plain, `÷ ~0.6 GB/s` gzip. At the full 300 k mails/hour sustained (~6 GB/day) a 60-day search of *everything* takes minutes; a result that hits the time limit says how far back it got (`searched_back_to`). A per-day token index that skips days an address never appeared in is on the backlog.
 
 ## Observability
 
@@ -58,7 +58,7 @@ Speed (4 cores, synthetic Postfix log of ~1 GB/day ≈ 1.3 M mails/day ≈ 54 k 
 * **Administrative audit log** (SQLite, append-only hash chain; `GET /api/v1/audit/verify` pinpoints tampering): logins, failed logins, every change, denied requests, searches, reveals. Mail traffic is *not* in SQLite — it is in the searchable log files.
 * Not an open relay: only configured source IPs, only for configured domains; nothing else is relayed.
 * UI/API: bcrypt passwords, forced change at first login, login throttling, sessions in `HttpOnly; SameSite=Strict` cookies, CSRF header, strict CSP, last-superadmin protection, API keys stored hashed and shown once.
-* Roles: `superadmin` (everything) · `admin` (clients, queue, activity, log search, reveal) · `auditor` (read-only, masked, audit log) · `integration` (API-key role: manage clients, no reveal).
+* Roles: `superadmin` (everything) · `admin` (clients, queue, activity, log search, reveal) · `auditor` (read-only, masked, audit log) · `integration` (API-key role: manage clients, no reveal) · `monitor` (API-key role: `/metrics` and health only).
 
 ## Install / upgrade (Debian/Ubuntu)
 

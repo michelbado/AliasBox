@@ -1,0 +1,185 @@
+# AliasBox guide
+
+What the application is, what runs where, which ports it uses, what it logs and for how long. For installing see
+[README.md](../README.md); for working on the code see [CLAUDE.md](../CLAUDE.md); open work is in [BACKLOG.md](../BACKLOG.md),
+finished work and its regression tests in [COMPLETED.md](../COMPLETED.md).
+
+## 1. What it is
+
+A **mail masking gateway** for a platform that must not store its clients' real e-mail addresses. The platform stores and uses
+`123@clients.example.com`; AliasBox receives that mail and forwards it to the client's real address(es) through an upstream
+SMTP relay (SMTP2GO). Replies are not handled: the platform sets a `Reply-To` that points elsewhere.
+
+* One client can have many masked addresses; one masked address can fan out to many real addresses (Gmail + Hotmail, ...).
+* A client can be disabled: mail is accepted (the sender sees success), **not delivered**, and the event is logged.
+* Everything is audited: which IP sent what, to which mask, where it was relayed, what was ignored, who changed what.
+* Built for 300,000 mails/hour with a queue that absorbs bursts, and for more than 1,000,000 clients and destinations.
+
+## 2. Architecture
+
+```
+ platform --SMTP :25--> [ Postfix ] --SMTP :587 STARTTLS--> SMTP2GO --> real inboxes
+                          |    ^
+        socketmap :9001   |    |   policy :9002          (loopback only)
+   "where does alias go?" v    | "may this IP send? is the recipient known?"
+                       [ AliasBox (Go) ] ---- web UI + REST API :8080
+                          |      |  
+                  SQLite (clients, aliases,   log files (activity, access) + Postfix mail.log
+                  users, sources, audit)       searched with ripgrep
+```
+
+| Component | What it does | Runs as |
+|---|---|---|
+| **Postfix** | SMTP server for the platforms, the mail queue, retries, TLS and delivery to the relay. Mature, battle-tested part. | `postfix.service` |
+| **AliasBox service** (one static Go binary, no CGO, no Docker) | Answers Postfix's two questions (alias lookup, sender policy), serves the REST API and the web UI, owns users/roles/audit/log search. | `aliasbox.service`, user `aliasbox` |
+| **SQLite** (embedded, WAL mode) | Clients, masked addresses, encrypted destinations, users, sessions, API keys, allowed sources, admin audit chain. | inside AliasBox |
+| **ripgrep** (`rg`) | Fast log search over 60+ days; a built-in Go scanner is the fallback. | spawned by AliasBox |
+| **SMTP2GO** (or any SMTP relay) | Delivers to the real inboxes. | external |
+| **systemd timer** `aliasbox-logs.timer` | Runs `postfix logrotate` daily at 00:00:05. | systemd |
+| **sudo rule** `/etc/sudoers.d/aliasbox` | Lets the service user run only `postqueue -j`, `postqueue -i <id>`, `postsuper -d <id>`, `postsuper -d -` to show and cancel queued mail. | sudo |
+
+AliasBox is **not** an open relay: only configured source IPs may send, only to configured masking domains.
+
+## 3. Ports
+
+| Port | Default bind | Protocol | Used by | Exposure |
+|---|---|---|---|---|
+| **25** | all interfaces (`ALIASBOX_SMTP_INTERFACES`) | SMTP (inbound is plain unless you add Postfix TLS) | your platforms | Must be reachable by the platforms; the sender policy refuses every IP not listed under *Sources* with `550` at connect. Firewall it to the platform IPs as well. |
+| **8080** | `0.0.0.0` (`ALIASBOX_HTTP_ADDR`) | HTTP (HTTPS if `HTTP_CERT`/`HTTP_KEY` set, TLS 1.3 only) | admins (UI), platforms and scripts (API), Prometheus (`/metrics`) | Plain HTTP by default: put TLS in front (or set cert/key) and firewall it. |
+| **9001** | `127.0.0.1` | Postfix socketmap | Postfix only | **Never expose**: no authentication. |
+| **9002** | `127.0.0.1` | Postfix policy | Postfix only | **Never expose**: no authentication. |
+| **587** (outbound) | n/a | SMTP + STARTTLS (SASL login) | Postfix to the relay | Outbound only (SMTP2GO also accepts 2525/465). |
+
+## 4. Features
+
+**Masking and routing**: many masks per client, many real addresses per mask, a second masking domain, per-mask and per-client disable
+(accepted and dropped silently, logged), unknown alias refused, destinations on our own domains refused (mail loops).
+Only the envelope sender is rewritten (to `ALIASBOX_ENVELOPE_FROM`); headers are untouched.
+
+**Administration**: web UI and REST API for clients, masked addresses, destinations, users, allowed sender IPs (*Sources*), API keys.
+Search plus paging instead of listing (1M+ rows stay at 1-100 ms); bulk import of up to 5,000 clients per call.
+Disabling or deleting a client also deletes queued mail addressed only to them.
+
+**Queue**: view, retry and cancel messages in the Postfix queue from the UI/API.
+
+**Log search**: type an address, IP, sender or queue id and a date range (60 days is fine); AliasBox greps the Postfix log and its own
+activity log with ripgrep, follows each message by queue id and shows the whole story (time, client IP, original sender, mask -> real
+address, relay answer).
+
+**Observability**: dashboard counters, Health page, public `/healthz`, authenticated Prometheus `/metrics`, HTTP access log (section 8).
+
+**Security**: roles, bcrypt passwords with forced change, login throttling, `HttpOnly` + `SameSite=Strict` session cookies (12 h), CSRF
+header, strict CSP, API keys stored hashed and shown once, real addresses encrypted at rest, hash-chained admin audit.
+
+## 5. Roles and permissions
+
+| Permission | superadmin | admin | auditor | integration (key) | monitor (key) |
+|---|:-:|:-:|:-:|:-:|:-:|
+| clients: read | x | x | x (masked) | x (masked) | |
+| clients: write | x | x | | x | |
+| clients: reveal real addresses (audited) | x | x | | | |
+| queue: read / retry+cancel | x / x | x / x | x / | | |
+| activity feed, log search | x | x | x (masked, exact terms only) | | |
+| audit log, verify chain | x | | x | | |
+| users, sources, API keys | x | | | | |
+| stats (dashboard) | x | x | x | x | |
+| health detail | x | x | x | | x |
+| `/metrics` | x | | | | x |
+
+`integration` and `monitor` exist only as API-key roles. Roles without *reveal* see real addresses masked (`r***@email.local`)
+everywhere, including log search and the queue view, and can search logs only by a complete address, an IP or a queue id.
+
+## 6. Where things live
+
+| What | Where | Notes |
+|---|---|---|
+| Configuration | `/etc/aliasbox/aliasbox.env` (0640 root:aliasbox) | Read by the service and by `deploy/postfix-config.sh`. |
+| Database | `DATA/aliasbox.db` (+ `-wal`, `-shm`), default `/var/lib/aliasbox` | |
+| Master key | `DATA/master.key` (0600) or `ALIASBOX_MASTER_KEY` | Encrypts the real addresses. **Without it the destinations are unrecoverable; back it up separately from the database.** |
+| Activity log | `LOG_DIR/activity-YYYY-MM-DD.jsonl[.gz]`, default `/var/log/aliasbox` | |
+| Access log | `LOG_DIR/access-YYYY-MM-DD.jsonl[.gz]` | |
+| Postfix mail log | `/var/log/postfix/mail.log` (+ rotated `mail.log-YYYYMMDD-HHMMSS[.gz]`) | |
+| Postfix queue | `/var/spool/postfix` | Unencrypted by Postfix: use full-disk encryption. |
+| Postfix settings | `/etc/postfix/main.cf`, `master.cf`, relay password in `/etc/postfix/sasl_passwd(.db)` | Only the settings AliasBox needs are managed by `postfix-config.sh`. |
+| Binary and units | `/usr/local/bin/aliasbox`, `/etc/systemd/system/aliasbox*.service|timer` | |
+| Upgrade snapshot | `DATA/pre-upgrade-<date>.db` | Made by `install.sh` if `sqlite3` is installed. |
+
+## 7. Logs, rotation and retention
+
+| Log | Content | Rotation | Compressed | Deleted |
+|---|---|---|---|---|
+| **Postfix mail log** | Every SMTP transaction, queue id, `to=<real>`, `orig_to=<mask>`, relay answer | Daily by `postfix logrotate` (systemd timer) | After `COMPRESS_AFTER_DAYS` by AliasBox | After `RETAIN_DAYS` |
+| **Activity log** | Every policy decision: IP, source, sender, mask, client ref, queue id, size, reason (`mail.received`, `mail.rejected_*`, `mail.ignored_*`) | New file per UTC day | same | same |
+| **Access log** | Every HTTP request: time, IP, user/key, method, path, status, ms, bytes. Never query strings, headers, cookies or bodies. | New file per UTC day | same | same |
+| **Service log** | Errors, 5xx lines, start/stop | journald | journald | journald settings |
+| **Admin audit** | Logins and failures, every change, denied requests, log searches, reveals. SHA-256 hash chain, tamper check in the UI | **none** (SQLite) | no | **never** (archive policy is B-006) |
+| Database | | none | no | never |
+
+`ALIASBOX_RETAIN_DAYS` (default **90**) is also the furthest back a search may go. `ALIASBOX_COMPRESS_AFTER_DAYS` (default **3**):
+recent days stay plain text because ripgrep reads plain files about 10x faster than gzip. There is no size-based limit: at the full
+300,000 mails/hour the mail log is about 6 GB per day.
+
+## 8. Monitoring
+
+| Endpoint | Auth | Purpose |
+|---|---|---|
+| `GET /healthz` | none | `{"ok":true}` (200) or `{"ok":false}` (503); database, socketmap and policy must work. Nothing else is revealed. |
+| `GET /api/v1/health` | `health:read` | Every component with ok/warn/crit: API, database, socketmap (a real lookup), policy, Postfix SMTP port, Postfix queue (oldest message age), relay failure rate, disk free (data, log), logs, process. Shown in the UI **Health** page. |
+| `GET /metrics` | `metrics:read` (API key role `monitor`) | Prometheus text: mail events, lookup/policy latency histograms, errors, queue depth and age, relay failure ratio, DB size, disk free, goroutines, memory, open files, HTTP status classes, dropped log lines. No addresses, refs or paths. |
+
+Thresholds: queue oldest message warn 30 min / crit 4 h; relay failures warn 10% / crit 50% (last hour); disk free warn < 15% or 5 GB /
+crit < 5% or 1 GB. Host CPU, memory, network and disk IOPS are not collected: run node_exporter or similar. No alert delivery yet (B-010).
+
+## 9. Configuration (`ALIASBOX_*`)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DOMAINS` | required | Masking domain(s), comma separated. Their MX must point at this host. |
+| `HOSTNAME` | `aliasbox.local` | Public host name (Postfix `myhostname`, banner). |
+| `DATA` | `/var/lib/aliasbox` | Database and master key. |
+| `HTTP_ADDR` | `0.0.0.0:8080` | UI and API listener. |
+| `HTTP_CERT`, `HTTP_KEY` | empty | Enable HTTPS (TLS 1.3). |
+| `COOKIE_SECURE` | `true` | `Secure` flag on the session cookie (set `false` only for plain-HTTP labs). |
+| `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` from a reverse proxy. |
+| `MAP_ADDR`, `POLICY_ADDR` | `127.0.0.1:9001`, `127.0.0.1:9002` | Postfix hook listeners. |
+| `SMTP_CHECK` | `127.0.0.1:25` | Where the health check probes Postfix. |
+| `SMTP_INTERFACES` | `all` | Postfix `inet_interfaces` for port 25. |
+| `RELAY_HOST`, `RELAY_USER`, `RELAY_PASS`, `RELAY_TLS` | `RELAY_TLS=encrypt` | Upstream relay (SMTP2GO `mail.smtp2go.com:587`), `encrypt` or `none`. |
+| `ENVELOPE_FROM` | | Envelope sender towards the relay (its domain must be verified there); bounce notices come back to it. |
+| `RELAY_CONCURRENCY`, `RELAY_RATE_DELAY`, `QUEUE_LIFETIME`, `MAX_MSG_BYTES` | 20, none, `1d`, 25 MB | Throughput and queue limits (Postfix). |
+| `LOG_DIR`, `MAIL_LOG` | `/var/log/aliasbox`, `/var/log/postfix/mail.log` | Log locations. |
+| `RETAIN_DAYS`, `COMPRESS_AFTER_DAYS`, `SEARCH_TIMEOUT`, `SEARCH_BIN` | 90, 3, 45 s, `rg` | Retention, compression, search limits. |
+| `POSTFIX_SUDO`, `POSTFIX_CONFIG_DIR` | `false`, empty | Run Postfix tools through `sudo -n` (true in production); `-c` for private instances. |
+| `MASTER_KEY` | `DATA/master.key` | Base64 of 32 bytes. |
+
+Annotated example: `deploy/aliasbox.env.example`.
+
+## 10. API in one table
+
+All under `/api/v1`, `Authorization: Bearer abk_...` or the UI session cookie (state-changing requests with a cookie need header `X-AliasBox: 1`).
+
+| Area | Endpoints |
+|---|---|
+| Session | `POST /auth/login`, `POST /auth/logout`, `GET /session`, `GET /me`, `POST /me/password` |
+| Clients | `GET/POST /clients`, `POST /clients/bulk`, `GET/PATCH/DELETE /clients/{id}`, `GET/POST /clients/{id}/aliases`, `PATCH/DELETE /aliases/{id}` |
+| Logs | `GET /logs/search`, `GET /activity`, `GET /audit`, `GET /audit/verify` |
+| Queue | `GET /queue`, `POST /queue/{id}/retry`, `POST /queue/{id}/cancel` |
+| Admin | `/users`, `/sources`, `/apikeys` (superadmin) |
+| Status | `GET /stats`, `GET /health`; outside `/api/v1`: `GET /healthz`, `GET /metrics` |
+
+## 11. Operations
+
+* **Install / upgrade**: `sudo ./deploy/install.sh` (re-running it is the upgrade; migrations run at start; snapshot if `sqlite3` exists).
+* **First login**: user `admin`, one-time password printed once (`journalctl -u aliasbox | grep -A3 "FIRST RUN"`), change forced.
+* **Lost admin password**: `aliasbox reset-password <user>` on the host (audited).
+* **Backup**: `DATA/aliasbox.db` (use `sqlite3 ... ".backup"`), **`master.key` separately**, `/etc/aliasbox/aliasbox.env`, and the log directories if you need history.
+* **Restart behaviour**: while AliasBox is down Postfix answers `451` and keeps mail queued; nothing is lost or wrongly rejected.
+* **Add a platform**: add its IP/CIDR under *Sources*, then create clients (UI, API or bulk import).
+
+## 12. Honest status
+
+Built and tested (Go tests, a real-Postfix end-to-end run with a fake relay including 3,000 messages at about 1.8 M/hour, and a browser run of the UI).
+**Not yet done**: test against the real SMTP2GO account (B-002), run the install script / systemd units / sudo rule on a clean host (B-020),
+hour-long throughput test (B-005), crash/restart tests (B-004). Known limits: sender authentication is by IP only, no 2FA, no bounce/DSN
+processing, a 60-day search at sustained full volume takes minutes without a token index (B-018), disabling a single alias does not cancel
+already queued mail (B-025), log files are not tamper-evident (B-023).
