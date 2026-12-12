@@ -53,7 +53,7 @@ if REAL:
                ALIASBOX_RELAY_TLS="verify", ALIASBOX_ENVELOPE_FROM=creds["RELAY_USER"])
 
 SHORT = os.environ.get("ALIASBOX_SIM_SHORT") == "1"   # sim: smaller stages, to check the flow quickly
-SIM_LATENCY = "270ms,390ms"   # median, p95: with 20 connections this gives the 72 mails/s measured at SMTP2GO (about 0.277 s mean per mail)
+SIM_LATENCY = "217ms,313ms"   # median, p95: with 20 connections this gives the 72 mails/s measured at SMTP2GO (about 0.277 s mean per mail)
 if SIM:
     env.update(ALIASBOX_RELAY_USER="relay", ALIASBOX_RELAY_PASS="relay-secret", ALIASBOX_RELAY_TLS="encrypt")   # TLS + AUTH like a real relay (self-signed sink: encrypt, not verify)
 
