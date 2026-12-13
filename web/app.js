@@ -397,11 +397,18 @@ async function sources(main) {
   const n = h('input'), c = h('input', { placeholder: '203.0.113.5, 10.0.0.0/24' });
   async function load() {
     const d = await api('GET', '/sources');
-    card.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Allowed IPs', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, d.items.map(x => h('tr', {},
+    card.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Allowed IPs', 'Abuse limits', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, d.items.map(x => h('tr', {},
       h('td', {}, x.name), h('td', { class: 'mono' }, x.cidrs),
+      h('td', {}, x.limit_mode === 'none' ? h('span', { class: 'tag ok' }, 'never limited') : [h('span', { class: 'tag ' + (x.limit_mode === 'enforce' ? 'warn' : 'mut') }, x.limit_mode === 'enforce' ? 'enforced' : 'alert only'), ' ' + (x.limit_per_minute ? x.limit_per_minute + '/min ' : '') + (x.limit_per_hour ? x.limit_per_hour + '/hour' : ''), h('div', { class: 'mut' }, 'now: ' + x.recipients_last_minute + '/min, ' + x.recipients_last_hour + '/hour')]),
       h('td', {}, h('span', { class: 'tag ' + (x.disabled ? 'bad' : 'ok') }, x.disabled ? 'disabled' : 'active')),
       h('td', { class: 'acts' },
         h('button', { class: 'sec', on: { click: guard(box, async () => { const v = prompt('Allowed IPs/CIDRs (comma separated)', x.cidrs); if (v !== null) { await api('PATCH', '/sources/' + x.id, { cidrs: v }); await load(); } }) } }, 'Edit IPs'),
+        h('button', { class: 'sec', on: { click: guard(box, async () => {
+          const m = prompt('Abuse limits for ' + x.name + '.\nnone = never limited, never even counted (safest for trusted platforms)\nalert = only alert when over the limit, mail is never held back\nenforce = over the limit the sender is told to retry later (temporary, nothing is lost)', x.limit_mode);
+          if (m === null) return;
+          const body = { limit_mode: m.trim() };
+          if (body.limit_mode !== 'none') { const a = prompt('Recipients per minute (0 = no limit)', x.limit_per_minute); if (a === null) return; const b = prompt('Recipients per hour (0 = no limit)', x.limit_per_hour); if (b === null) return; body.limit_per_minute = parseInt(a, 10) || 0; body.limit_per_hour = parseInt(b, 10) || 0; }
+          await api('PATCH', '/sources/' + x.id, body); await load(); }) } }, 'Limits'),
         h('button', { class: 'sec', on: { click: guard(box, async () => { await api('PATCH', '/sources/' + x.id, { disabled: !x.disabled }); await load(); }) } }, x.disabled ? 'Enable' : 'Disable'),
         h('button', { class: 'danger', on: { click: guard(box, async () => { if (confirm('Delete source ' + x.name + '?')) { await api('DELETE', '/sources/' + x.id); await load(); } }) } }, 'Delete')))))));
   }
@@ -431,7 +438,7 @@ async function alertsView(main) {
       S.active.length ? h('div', {}, h('h4', {}, 'Active now'), h('table', {}, h('tbody', {}, S.active.map(a => h('tr', {}, h('td', {}, lvl(a.level)), h('td', {}, a.title), h('td', { class: 'mono' }, a.component), h('td', { class: 'mut' }, a.detail), h('td', { class: 'mut' }, 'since ' + fmtS(a.since))))))) : h('p', { class: 'mut' }, 'Nothing is alerting right now.'),
       h('h4', {}, 'What is watched'),
       h('table', {}, h('tbody', {}, S.kinds.map(k => h('tr', {}, h('td', {}, h('label', {}, h('input', { type: 'checkbox', checked: k.enabled, disabled: !manage, on: { change: guard(box, async ev => { await api('PUT', '/alerts/settings', { kinds: { [k.id]: ev.target.checked } }); notice(box, (ev.target.checked ? 'Enabled: ' : 'Disabled: ') + k.title, true); }) } }), ' ', k.title)), h('td', { class: 'mut' }, k.description))))),
-      h('div', { class: 'row' }, num('Remind every (hours, 0 = never)', 'reminder_hours', 'while a problem lasts'), num('Queue size limit', 'queue_size_max', 'messages (0 = off)'), num('Failed logins limit', 'login_fail_max', 'in 10 minutes (0 = off)'), num('Key destination changes limit', 'key_changes_max', 'existing clients per key in 10 minutes (0 = off)')));
+      h('div', { class: 'row' }, num('Remind every (hours, 0 = never)', 'reminder_hours', 'while a problem lasts'), num('Queue size limit', 'queue_size_max', 'messages (0 = off)'), num('Failed logins limit', 'login_fail_max', 'in 10 minutes (0 = off)'), num('Key destination changes limit', 'key_changes_max', 'existing clients per key in 10 minutes (0 = off)'), num('Unauthorized attempts limit', 'unauth_max', 'connections in 10 minutes (0 = off)')));
   }
   function drawRcpt() {
     const manage = S.can_manage;

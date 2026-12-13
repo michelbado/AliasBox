@@ -12,6 +12,10 @@ type Source struct {
 	ID   int64
 	Name string
 	Nets []*net.IPNet
+	// Abuse limits (B-027). Mode "none" (the default) means this source is exempt: nothing is counted, nothing is ever limited.
+	Mode    string // none | alert | enforce
+	PerMin  int
+	PerHour int
 }
 
 type Sources struct {
@@ -48,7 +52,11 @@ func (s *Sources) Reload() error {
 	if s.table == "trusted_logins" { // never built from input: a fixed whitelist of two table names
 		table = s.table
 	}
-	rows, err := s.db.r.Query(`SELECT id,name,cidrs FROM ` + table + ` WHERE disabled=0`)
+	q := `SELECT id,name,cidrs,'none',0,0 FROM ` + table + ` WHERE disabled=0`
+	if table == "sources" {
+		q = `SELECT id,name,cidrs,limit_mode,limit_per_minute,limit_per_hour FROM sources WHERE disabled=0`
+	}
+	rows, err := s.db.r.Query(q)
 	if err != nil {
 		return err
 	}
@@ -57,7 +65,7 @@ func (s *Sources) Reload() error {
 	for rows.Next() {
 		var x Source
 		var cidrs string
-		if err := rows.Scan(&x.ID, &x.Name, &cidrs); err != nil {
+		if err := rows.Scan(&x.ID, &x.Name, &cidrs, &x.Mode, &x.PerMin, &x.PerHour); err != nil {
 			return err
 		}
 		x.Nets, _ = parseCIDRs(cidrs)

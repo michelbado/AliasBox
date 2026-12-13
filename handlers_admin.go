@@ -173,7 +173,7 @@ func (a *App) deleteUser(w http.ResponseWriter, r *http.Request, p *Principal) (
 // ---------- SMTP sources ----------
 
 func (a *App) listSources(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {
-	rows, err := a.db.r.Query(`SELECT id,name,cidrs,disabled,created_at FROM sources ORDER BY id`)
+	rows, err := a.db.r.Query(`SELECT id,name,cidrs,disabled,created_at,limit_mode,limit_per_minute,limit_per_hour FROM sources ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -181,20 +181,31 @@ func (a *App) listSources(w http.ResponseWriter, r *http.Request, p *Principal) 
 	items := []map[string]any{}
 	for rows.Next() {
 		var id, created int64
-		var name, cidrs string
-		var dis int
-		rows.Scan(&id, &name, &cidrs, &dis, &created)
-		items = append(items, map[string]any{"id": id, "name": name, "cidrs": cidrs, "disabled": dis == 1, "created_at": created})
+		var name, cidrs, mode string
+		var dis, pm, ph int
+		rows.Scan(&id, &name, &cidrs, &dis, &created, &mode, &pm, &ph)
+		m1, m60 := a.abuseCounts(id, time.Now())
+		items = append(items, map[string]any{"id": id, "name": name, "cidrs": cidrs, "disabled": dis == 1, "created_at": created,
+			"limit_mode": mode, "limit_per_minute": pm, "limit_per_hour": ph, "recipients_last_minute": m1, "recipients_last_hour": m60})
 	}
 	return map[string]any{"items": items}, nil
 }
 
 func (a *App) createSource(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {
 	var in struct {
-		Name  string `json:"name"`
-		CIDRs string `json:"cidrs"`
+		Name    string `json:"name"`
+		CIDRs   string `json:"cidrs"`
+		Mode    string `json:"limit_mode"`
+		PerMin  int    `json:"limit_per_minute"`
+		PerHour int    `json:"limit_per_hour"`
 	}
 	if err := readJSON(r, &in); err != nil {
+		return nil, err
+	}
+	if in.Mode == "" {
+		in.Mode = "none"
+	}
+	if err := checkSourceLimits(in.Mode, in.PerMin, in.PerHour); err != nil {
 		return nil, err
 	}
 	if !validName(in.Name) {
@@ -207,7 +218,7 @@ func (a *App) createSource(w http.ResponseWriter, r *http.Request, p *Principal)
 	if len(nets) == 0 {
 		return nil, bad("give at least one allowed IP or CIDR")
 	}
-	res, err := a.db.w.Exec(`INSERT INTO sources(name,cidrs,created_at) VALUES(?,?,?)`, in.Name, in.CIDRs, time.Now().Unix())
+	res, err := a.db.w.Exec(`INSERT INTO sources(name,cidrs,created_at,limit_mode,limit_per_minute,limit_per_hour) VALUES(?,?,?,?,?,?)`, in.Name, in.CIDRs, time.Now().Unix(), in.Mode, in.PerMin, in.PerHour)
 	if isUnique(err) {
 		return nil, conflict("source name already exists")
 	} else if err != nil {
@@ -215,7 +226,7 @@ func (a *App) createSource(w http.ResponseWriter, r *http.Request, p *Principal)
 	}
 	id, _ := res.LastInsertId()
 	a.src.Reload()
-	a.adm(p, "source.create", in.Name, map[string]any{"id": id, "cidrs": in.CIDRs})
+	a.adm(p, "source.create", in.Name, map[string]any{"id": id, "cidrs": in.CIDRs, "limit_mode": in.Mode, "limit_per_minute": in.PerMin, "limit_per_hour": in.PerHour})
 	return map[string]any{"id": id}, nil
 }
 
@@ -227,12 +238,16 @@ func (a *App) patchSource(w http.ResponseWriter, r *http.Request, p *Principal) 
 	var in struct {
 		CIDRs    *string `json:"cidrs"`
 		Disabled *bool   `json:"disabled"`
+		Mode     *string `json:"limit_mode"`
+		PerMin   *int    `json:"limit_per_minute"`
+		PerHour  *int    `json:"limit_per_hour"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		return nil, err
 	}
-	var name string
-	if err := a.db.w.QueryRow(`SELECT name FROM sources WHERE id=?`, id).Scan(&name); err != nil {
+	var name, curMode string
+	var curMin, curHour int
+	if err := a.db.w.QueryRow(`SELECT name,limit_mode,limit_per_minute,limit_per_hour FROM sources WHERE id=?`, id).Scan(&name, &curMode, &curMin, &curHour); err != nil {
 		return nil, notFound("source not found")
 	}
 	changes := map[string]any{}
@@ -243,6 +258,23 @@ func (a *App) patchSource(w http.ResponseWriter, r *http.Request, p *Principal) 
 		}
 		a.db.w.Exec(`UPDATE sources SET cidrs=? WHERE id=?`, *in.CIDRs, id)
 		changes["cidrs"] = *in.CIDRs
+	}
+	if in.Mode != nil || in.PerMin != nil || in.PerHour != nil {
+		mode, pm, ph := curMode, curMin, curHour
+		if in.Mode != nil {
+			mode = *in.Mode
+		}
+		if in.PerMin != nil {
+			pm = *in.PerMin
+		}
+		if in.PerHour != nil {
+			ph = *in.PerHour
+		}
+		if err := checkSourceLimits(mode, pm, ph); err != nil {
+			return nil, err
+		}
+		a.db.w.Exec(`UPDATE sources SET limit_mode=?, limit_per_minute=?, limit_per_hour=? WHERE id=?`, mode, pm, ph, id)
+		changes["limits"] = map[string]any{"from": []any{curMode, curMin, curHour}, "to": []any{mode, pm, ph}}
 	}
 	if in.Disabled != nil {
 		a.db.w.Exec(`UPDATE sources SET disabled=? WHERE id=?`, *in.Disabled, id)

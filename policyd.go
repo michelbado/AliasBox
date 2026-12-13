@@ -25,6 +25,7 @@ func (a *App) policyDecide(at map[string]string) string {
 		}
 		ev.Action = "mail.rejected_unauthorized"
 		ev.Alias = strings.ToLower(at["recipient"])
+		a.abuseNoteUnauthorized(time.Now())
 		a.act.Log(ev)
 		return "550 5.7.1 Client host not authorized"
 	}
@@ -43,6 +44,11 @@ func (a *App) policyDecide(at map[string]string) string {
 	}
 	rcpt := strings.ToLower(at["recipient"])
 	ev.Alias = rcpt
+	if held := a.abuseCheck(src, time.Now()); held { // only sources that have limits switched on; everyone else skips this entirely
+		ev.Action, ev.Reason = "mail.deferred_rate_limit", "source rate limit"
+		a.act.Log(ev)
+		return "DEFER_IF_PERMIT 4.7.1 Sending rate limit reached, please retry later"
+	}
 	local, dom, ok := splitAddr(rcpt)
 	if !ok || !a.cfg.ownsDomain(dom) {
 		ev.Action = "mail.rejected_relay_denied"

@@ -182,6 +182,7 @@ try:
         pg.click("nav >> text=Sources")
         pg.wait_for_selector("td:has-text('sample-platform')")
         check("sources page lists the platform", True)
+        check("a source is never limited by default", "never limited" in pg.inner_text("main"), pg.inner_text("main")[:300])
         pg.click("nav >> text=Trusted logins")
         pg.wait_for_selector("text=Your address as AliasBox sees it")
         check("trusted logins page offers the caller's own address", pg.locator("input[placeholder*='203.0.113.5']").input_value() == "127.0.0.1")

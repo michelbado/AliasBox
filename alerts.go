@@ -44,6 +44,8 @@ var alertKinds = []alertKind{
 	{"certificate", "A certificate is about to expire", "The web or the inbound SMTP certificate expires soon.", true},
 	{"logs", "Mail logs cannot be written", "Activity or access log files cannot be written (full disk, permissions).", true},
 	{"login_spike", "Many failed logins", "More failed logins in 10 minutes than the limit set below (someone is guessing passwords).", true},
+	{"source_rate", "A sending platform exceeds its limit", "A source with abuse limits switched on sent more recipients per minute or per hour than allowed (alert-only sources are never held back; enforcing ones are deferred).", true},
+	{"unauthorized_flood", "Many mail attempts from unauthorized addresses", "More connection attempts from addresses that are not allowed senders than the limit set below.", true},
 	{"key_changes", "An API key changed many destinations", "One API key changed destinations, deleted or renamed masked addresses or clients more often in 10 minutes than the limit set below (a leaked key redirecting mail looks like this).", true},
 	{"other_warning", "Any other warning", "Any health component not covered above turns to a warning.", false},
 }
@@ -478,6 +480,7 @@ func (a *App) alertObservations(now time.Time) []alertObs {
 		}
 	}
 	out = append(out, a.keyChangeObs(now)...)
+	out = append(out, a.abuseObs(now)...)
 	out = append(out, alertObs{"login_spike", "failed_logins", lvl, fmt.Sprintf("%d failed logins in the last 10 minutes (limit %d)", delta, max)})
 	return out
 }

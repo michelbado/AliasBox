@@ -92,6 +92,11 @@ ALTER TABLE users ADD COLUMN totp_pending_enc BLOB;
 ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE totp_recovery(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, code_hash TEXT NOT NULL, PRIMARY KEY(user_id, code_hash));
+`, `
+-- v7: abuse limits per source (B-027); every source starts with limit_mode 'none' = never counted, never limited
+ALTER TABLE sources ADD COLUMN limit_mode TEXT NOT NULL DEFAULT 'none';
+ALTER TABLE sources ADD COLUMN limit_per_minute INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sources ADD COLUMN limit_per_hour INTEGER NOT NULL DEFAULT 0;
 `}
 
 func openDB(dir string) (*DB, error) {

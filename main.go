@@ -41,6 +41,7 @@ type App struct {
 	lg           *loginLimiter
 	alertOnce    sync.Once
 	alertEng     *alertEngine // alert watcher state (alerts.go)
+	abuse        abuseStore   // per-source rate counters (abuse.go)
 	mfa          mfaStore     // sign-ins waiting for the second factor
 	keyMu        sync.Mutex
 	keyUses      map[int64]*keyUse // per API key change counters (keylimit.go)

@@ -325,6 +325,16 @@ try:
     check("alerts: settings list every kind and carry the e-mail notice", code == 200 and len(hs.get("kinds", [])) >= 8 and "Postfix or the relay" in hs.get("notice", ""), hs)
     api("DELETE", f"/alerts/recipients/{r1.get('id')}")
 
+    # --- B-027: abuse limits per source: an enforcing limit answers 450 (temporary), mode none is never limited
+    _, sl = api("GET", "/sources"); sid = sl["items"][0]["id"]
+    check("a source has no limits by default", sl["items"][0]["limit_mode"] == "none", sl["items"][0])
+    api("PATCH", f"/sources/{sid}", {"limit_mode": "enforce", "limit_per_minute": 2})
+    codes = [send("mask1@notify.maskdomain.local", f"abuse{i}")[0] for i in range(4)]
+    check("over an enforcing limit Postfix answers 450 to the sender (temporary), not 5xx", codes[:2] == [250, 250] and all(c == 450 for c in codes[2:]), codes)
+    api("PATCH", f"/sources/{sid}", {"limit_mode": "none"})
+    codes = [send("mask1@notify.maskdomain.local", f"free{i}")[0] for i in range(6)]
+    check("with mode none the same source is never limited", codes == [250] * 6, codes)
+
     # --- throughput through real Postfix
     api("PATCH", f"/clients/{c2['id']}", {"disabled": False})
     N, T = 3000, 10; n0 = len(relay_lines()); t0 = time.time(); errs = []

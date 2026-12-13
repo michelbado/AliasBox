@@ -33,6 +33,7 @@ func (a *App) alertsGetSettings(w http.ResponseWriter, r *http.Request, p *Princ
 		"queue_size_max":  a.alertSettingInt("queue_size_max", 50000),
 		"login_fail_max":  a.alertSettingInt("login_fail_max", 50),
 		"key_changes_max": a.alertSettingInt("key_changes_max", 50),
+		"unauth_max":      a.alertSettingInt("unauth_max", 200),
 		"can_manage":      p.can("alerts:manage"),
 	}, nil
 }
@@ -44,6 +45,7 @@ func (a *App) alertsPutSettings(w http.ResponseWriter, r *http.Request, p *Princ
 		QueueSizeMax  *int            `json:"queue_size_max"`
 		LoginFailMax  *int            `json:"login_fail_max"`
 		KeyChangesMax *int            `json:"key_changes_max"`
+		UnauthMax     *int            `json:"unauth_max"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		return nil, err
@@ -82,7 +84,10 @@ func (a *App) alertsPutSettings(w http.ResponseWriter, r *http.Request, p *Princ
 	if err := chk(in.KeyChangesMax, "key_changes_max", 1000000); err != nil {
 		return nil, err
 	}
-	for k, v := range map[string]*int{"key_changes_max": in.KeyChangesMax, "reminder_hours": in.ReminderHours, "queue_size_max": in.QueueSizeMax, "login_fail_max": in.LoginFailMax} {
+	if err := chk(in.UnauthMax, "unauth_max", 100000000); err != nil {
+		return nil, err
+	}
+	for k, v := range map[string]*int{"unauth_max": in.UnauthMax, "key_changes_max": in.KeyChangesMax, "reminder_hours": in.ReminderHours, "queue_size_max": in.QueueSizeMax, "login_fail_max": in.LoginFailMax} {
 		if v != nil {
 			if err := a.setAlertSetting(k, strconv.Itoa(*v)); err != nil {
 				return nil, err
