@@ -44,6 +44,10 @@ Type an address, IP, sender or queue id and a date range (default 7 days, up to 
 
 Speed (4 cores, synthetic Postfix log of ~1 GB/day ≈ 1.3 M mails/day ≈ 54 k mails/hour; time to scan 8 days): **plain text 2.2 s, gzip 14 s**. gzip decompression is the bottleneck, so the newest `ALIASBOX_COMPRESS_AFTER_DAYS` (default 3) days stay plain. Rough planning for a 60-day search: `days × GB/day ÷ ~3 GB/s` plain, `÷ ~0.6 GB/s` gzip. At the full 300 k mails/hour sustained (~6 GB/day) a 60-day search of *everything* takes minutes; a result that hits the time limit says how far back it got (`searched_back_to`). A per-day token index that skips days an address never appeared in is on the backlog.
 
+## Alerts
+
+The **Alerts** page (admin; auditor read-only) switches alert kinds on or off and decides **who receives which kind**: users with an address, free e-mail addresses or webhook URLs, each with their own list of kinds. Alerts fire after two bad checks in a row (30 s apart), repeat as reminders (default 6 h) and announce recovery; state survives restarts; failed deliveries are retried for an hour; history is kept 30 days. E-mail goes out through this server's Postfix and relay, so it may not arrive when those are what is broken: add a webhook recipient for what you cannot miss. Webhooks need https and a public address (`ALIASBOX_ALERT_ALLOW_PRIVATE_WEBHOOKS=true` for labs). API: `/api/v1/alerts/*`.
+
 ## Observability
 
 - **Access log**: every HTTP request → `LOG_DIR/access-YYYY-MM-DD.jsonl` (time, client IP, signed-in user or API key, method, path, status, duration, bytes). It never contains query strings, headers, cookies or bodies (search terms and addresses travel there). Responses with status 5xx are also written to the service log (journald). Retention and compression follow `ALIASBOX_RETAIN_DAYS` / `ALIASBOX_COMPRESS_AFTER_DAYS`, like the activity logs.
@@ -85,7 +89,9 @@ PATCH  /aliases/{id} {"address":"..","disabled":true}      DELETE /aliases/{id}
 GET    /logs/search?q=&from=YYYY-MM-DD&to=YYYY-MM-DD      GET /activity?ip=&alias=&action=&q=      GET /stats
 GET    /queue?queue=&q=&limit=      POST /queue/{id}/retry|cancel          (Postfix queue)
 GET    /audit?...          GET /audit/verify
-users, sources (allowed sender IPs), apikeys: GET/POST/PATCH/DELETE (superadmin)
+users, sources (allowed sender IPs), apikeys: GET/POST/PATCH/DELETE (superadmin; PATCH /users/{id} also takes "email" for alert mail)
+GET/PUT /alerts/settings      GET/POST /alerts/recipients {"type":"email|webhook|user","label":..,"target":..,"kinds":[..]}
+PATCH/DELETE /alerts/recipients/{id}      POST /alerts/recipients/{id}/test      GET /alerts/history
 ```
 
 ## Tests

@@ -313,6 +313,18 @@ try:
     check("the failure notice does not stay in the queue (dropped locally)", wait(lambda: sum(api("GET", "/queue")[1].get("counts", {}).values()) == 0, 20), api("GET", "/queue")[1].get("counts"))
     check("the failure notice is dropped by Postfix (discard), not sent to the relay", wait(lambda: any("postfix/discard" in l and "to=<bounce@example.test>" in l for l in open(f"{P}/log/mail.log")), 10))
 
+    # --- B-010: an alert mail goes through the real local Postfix (sendmail) and the relay; webhook recipients are validated
+    code, r1 = api("POST", "/alerts/recipients", {"type": "email", "label": "Ops", "target": "ops1@email.local", "kinds": ["disk", "relay"]})
+    check("alerts: e-mail recipient added", code == 200, r1)
+    code, rt = api("POST", f"/alerts/recipients/{r1.get('id')}/test")
+    check("alerts: test message accepted by Postfix", code == 200 and rt.get("ok") is True, rt)
+    check("alerts: the test mail reaches the relay for that recipient (envelope sender rewritten)",
+          wait(lambda: any("ops1@email.local" in l and "from=bounce@example.test" in l for l in relay_lines()), 40), relay_lines()[-3:])
+    check("alerts: a webhook with a private address is refused", api("POST", "/alerts/recipients", {"type": "webhook", "label": "x", "target": "https://127.0.0.1/hook", "kinds": ["disk"]})[0] == 400)
+    code, hs = api("GET", "/alerts/settings")
+    check("alerts: settings list every kind and carry the e-mail notice", code == 200 and len(hs.get("kinds", [])) >= 8 and "Postfix or the relay" in hs.get("notice", ""), hs)
+    api("DELETE", f"/alerts/recipients/{r1.get('id')}")
+
     # --- throughput through real Postfix
     api("PATCH", f"/clients/{c2['id']}", {"disabled": False})
     N, T = 3000, 10; n0 = len(relay_lines()); t0 = time.time(); errs = []

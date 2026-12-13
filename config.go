@@ -45,8 +45,10 @@ type Config struct {
 	// The socketmap and policy listeners have no authentication (the socketmap returns real destinations): loopback only,
 	// unless the operator explicitly accepts a remote Postfix.
 	AllowRemoteHooks bool
-	HTTPCert         string
-	HTTPKey          string
+	// Alert webhooks may point at private/local addresses and use plain http (labs, an internal chat server). Default: https and public addresses only.
+	AlertAllowPrivate bool
+	HTTPCert          string
+	HTTPKey           string
 
 	// How the web UI/API is protected (see httpExposure): own certificate, a TLS-terminating proxy in front, or plain HTTP.
 	HTTPBehindProxy bool   // a proxy in front terminates HTTPS and talks plain HTTP to us
@@ -84,33 +86,34 @@ func envBool(k string, def bool) bool {
 
 func loadConfig() (*Config, error) {
 	c := &Config{
-		DataDir:          env("DATA", "/var/lib/aliasbox"),
-		HTTPAddr:         env("HTTP_ADDR", "0.0.0.0:8080"),
-		Hostname:         env("HOSTNAME", "aliasbox.local"),
-		SMTPCheck:        env("SMTP_CHECK", "127.0.0.1:25"),
-		SMTPSAddr:        env("SMTPS_PORT", ""),
-		SMTPTLSCert:      env("SMTP_TLS_CERT", ""),
-		SMTPTLSKey:       env("SMTP_TLS_KEY", ""),
-		MapAddr:          env("MAP_ADDR", "127.0.0.1:9001"),
-		PolicyAddr:       env("POLICY_ADDR", "127.0.0.1:9002"),
-		LogDir:           env("LOG_DIR", "/var/log/aliasbox"),
-		EnvelopeFrom:     strings.ToLower(strings.TrimSpace(env("ENVELOPE_FROM", ""))),
-		MailLog:          env("MAIL_LOG", "/var/log/postfix/mail.log"),
-		RetainDays:       envInt("RETAIN_DAYS", 90),
-		CompressAfter:    envInt("COMPRESS_AFTER_DAYS", 3),
-		SearchSecs:       envInt("SEARCH_TIMEOUT", 45),
-		SearchBin:        env("SEARCH_BIN", "rg"),
-		PostfixConfigDir: env("POSTFIX_CONFIG_DIR", ""),
-		PostfixSudo:      envBool("POSTFIX_SUDO", false),
-		HTTPBehindProxy:  envBool("BEHIND_PROXY", false),
-		AllowPlainHTTP:   envBool("ALLOW_PLAIN_HTTP", false),
-		HTTPMinTLS:       env("HTTP_TLS_MIN", ""),
-		HTTPTLSPQ:        env("HTTP_TLS_PQ", ""),
-		TrustProxy:       envBool("TRUST_PROXY", false),
-		TrustedProxies:   env("TRUSTED_PROXIES", "127.0.0.1,::1"),
-		AllowRemoteHooks: envBool("ALLOW_REMOTE_HOOKS", false),
-		HTTPCert:         env("HTTP_CERT", ""),
-		HTTPKey:          env("HTTP_KEY", ""),
+		DataDir:           env("DATA", "/var/lib/aliasbox"),
+		HTTPAddr:          env("HTTP_ADDR", "0.0.0.0:8080"),
+		Hostname:          env("HOSTNAME", "aliasbox.local"),
+		SMTPCheck:         env("SMTP_CHECK", "127.0.0.1:25"),
+		SMTPSAddr:         env("SMTPS_PORT", ""),
+		SMTPTLSCert:       env("SMTP_TLS_CERT", ""),
+		SMTPTLSKey:        env("SMTP_TLS_KEY", ""),
+		MapAddr:           env("MAP_ADDR", "127.0.0.1:9001"),
+		PolicyAddr:        env("POLICY_ADDR", "127.0.0.1:9002"),
+		LogDir:            env("LOG_DIR", "/var/log/aliasbox"),
+		EnvelopeFrom:      strings.ToLower(strings.TrimSpace(env("ENVELOPE_FROM", ""))),
+		MailLog:           env("MAIL_LOG", "/var/log/postfix/mail.log"),
+		RetainDays:        envInt("RETAIN_DAYS", 90),
+		CompressAfter:     envInt("COMPRESS_AFTER_DAYS", 3),
+		SearchSecs:        envInt("SEARCH_TIMEOUT", 45),
+		SearchBin:         env("SEARCH_BIN", "rg"),
+		PostfixConfigDir:  env("POSTFIX_CONFIG_DIR", ""),
+		PostfixSudo:       envBool("POSTFIX_SUDO", false),
+		HTTPBehindProxy:   envBool("BEHIND_PROXY", false),
+		AllowPlainHTTP:    envBool("ALLOW_PLAIN_HTTP", false),
+		HTTPMinTLS:        env("HTTP_TLS_MIN", ""),
+		HTTPTLSPQ:         env("HTTP_TLS_PQ", ""),
+		TrustProxy:        envBool("TRUST_PROXY", false),
+		TrustedProxies:    env("TRUSTED_PROXIES", "127.0.0.1,::1"),
+		AllowRemoteHooks:  envBool("ALLOW_REMOTE_HOOKS", false),
+		AlertAllowPrivate: envBool("ALERT_ALLOW_PRIVATE_WEBHOOKS", false),
+		HTTPCert:          env("HTTP_CERT", ""),
+		HTTPKey:           env("HTTP_KEY", ""),
 	}
 	// A Secure cookie is never accepted by a browser over plain HTTP, so acknowledged plain HTTP (labs) turns it off by default;
 	// an explicit ALIASBOX_COOKIE_SECURE always wins.

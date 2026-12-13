@@ -37,7 +37,7 @@ const guard = (box, fn) => async (...a) => { try { await fn(...a); } catch (e) {
 // ---------- shell ----------
 const NAV = [['dashboard', 'Dashboard', 'stats:read'], ['clients', 'Clients', 'clients:read'], ['logs', 'Log search', 'logs:search'], ['bounces', 'Bounces', 'logs:search'],
   ['activity', 'Recent activity', 'activity:read'], ['queue', 'Queue', 'queue:read'], ['health', 'Health', 'health:read'], ['audit', 'Audit log', 'audit:read'], ['users', 'Users', 'users:manage'],
-  ['sources', 'Sources', 'sources:manage'], ['trusted', 'Trusted logins', 'trusted:manage'], ['certs', 'Certificates', 'certs:manage'], ['keys', 'API keys', 'keys:manage'], ['account', 'Account', '']];
+  ['sources', 'Sources', 'sources:manage'], ['alerts', 'Alerts', 'alerts:read'], ['trusted', 'Trusted logins', 'trusted:manage'], ['certs', 'Certificates', 'certs:manage'], ['keys', 'API keys', 'keys:manage'], ['account', 'Account', '']];
 
 async function render() {
   if (!me) { try { const s = await api('GET', '/session'); me = s.authenticated ? s : null; } catch (_) { me = null; } }
@@ -49,7 +49,7 @@ async function render() {
   $app.replaceChildren(h('header', {}, h('span', { class: 'brand' }, 'AliasBox'), nav,
     h('span', { class: 'mut' }, me.username + ' · ' + me.role),
     h('button', { class: 'sec', on: { click: async () => { try { await api('POST', '/auth/logout'); } catch (_) {} me = null; render(); } } }, 'Sign out')), main);
-  const v = { dashboard, clients, logs: logSearch, bounces: bouncesView, activity: activityView, audit: () => auditView('audit'), queue, health: healthView, users, sources, trusted: trustedView, certs: certsView, keys, account: m => passwordView(false, m) }[view];
+  const v = { dashboard, clients, logs: logSearch, bounces: bouncesView, activity: activityView, audit: () => auditView('audit'), queue, health: healthView, users, sources, alerts: alertsView, trusted: trustedView, certs: certsView, keys, account: m => passwordView(false, m) }[view];
   try { await v(main); } catch (e) { main.replaceChildren(h('div', { class: 'msg err' }, e.message)); }
 }
 
@@ -318,9 +318,11 @@ async function users(main) {
   const u = h('input'), pw = h('input', { type: 'password', autocomplete: 'new-password' }), role = h('select', {}, ['admin', 'auditor', 'superadmin'].map(r => h('option', {}, r)));
   async function load() {
     const d = await api('GET', '/users');
-    card.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['User', 'Role', 'Last login', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, d.items.map(x => h('tr', {},
+    card.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['User', 'Role', 'Alert e-mail', 'Last login', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, d.items.map(x => h('tr', {},
       h('td', {}, x.username), h('td', {}, h('select', { on: { change: guard(box, async ev => { await api('PATCH', '/users/' + x.id, { role: ev.target.value }); await load(); }) } },
-        ['admin', 'auditor', 'superadmin'].map(r => h('option', { selected: r === x.role }, r)))), h('td', {}, fmtS(x.last_login)),
+        ['admin', 'auditor', 'superadmin'].map(r => h('option', { selected: r === x.role }, r)))),
+      h('td', {}, x.email || h('span', { class: 'mut' }, '-'), ' ', h('button', { class: 'sec', on: { click: guard(box, async () => { const v = prompt('E-mail address for alerts to ' + x.username + ' (empty removes it)', x.email || ''); if (v !== null) { await api('PATCH', '/users/' + x.id, { email: v }); await load(); } }) } }, 'Set')),
+      h('td', {}, fmtS(x.last_login)),
       h('td', {}, h('span', { class: 'tag ' + (x.disabled ? 'bad' : 'ok') }, x.disabled ? 'disabled' : 'active')),
       h('td', { class: 'acts' }, h('button', { class: 'sec', on: { click: guard(box, async () => { await api('PATCH', '/users/' + x.id, { disabled: !x.disabled }); await load(); }) } }, x.disabled ? 'Enable' : 'Disable'),
         h('button', { class: 'sec', on: { click: guard(box, async () => { const p = prompt('Temporary password for ' + x.username + ' (min 12 chars)'); if (p) { await api('PATCH', '/users/' + x.id, { password: p }); notice(box, 'Password reset; user must change it at next login', true); } }) } }, 'Reset password'),
@@ -347,6 +349,68 @@ async function sources(main) {
   main.replaceChildren(box, h('div', { class: 'card' }, h('h3', {}, 'Allowed senders (platforms that may submit mail to AliasBox, by IP address)'),
     h('div', { class: 'row' }, h('label', {}, 'Name', n), h('label', {}, 'Allowed IPs / CIDRs', c),
       h('button', { on: { click: guard(box, async () => { await api('POST', '/sources', { name: n.value, cidrs: c.value }); notice(box, 'Source added', true); n.value = c.value = ''; await load(); }) } }, 'Add'))), card);
+  await load();
+}
+
+// ---------- alerts: what is watched, who receives which kind ----------
+async function alertsView(main) {
+  const box = h('div'), top = h('div', { class: 'card' }), rc = h('div', { class: 'card' }), hist = h('div', { class: 'card' });
+  const lvl = l => h('span', { class: 'tag ' + (l === 'crit' ? 'bad' : l === 'warn' ? 'warn' : 'ok') }, l);
+  let S = null, R = null;
+  const kindBoxes = (sel, onchange) => S.kinds.map(k => h('label', { class: 'chk', title: k.description }, h('input', { type: 'checkbox', checked: sel.includes(k.id), on: { change: ev => onchange(k.id, ev.target.checked) } }), ' ' + k.title));
+
+  async function load() {
+    S = await api('GET', '/alerts/settings');
+    R = await api('GET', '/alerts/recipients');
+    drawTop(); drawRcpt(); await drawHist();
+  }
+  function drawTop() {
+    const manage = S.can_manage;
+    const num = (name, key, hint) => h('label', {}, name, h('input', { type: 'number', min: 0, value: S[key], disabled: !manage, class: 'short', on: { change: guard(box, async ev => { await api('PUT', '/alerts/settings', { [key]: parseInt(ev.target.value, 10) }); notice(box, 'Saved', true); }) } }), h('span', { class: 'mut' }, ' ' + hint));
+    top.replaceChildren(h('h3', {}, 'Alerts'),
+      h('div', { class: 'msg warn' }, S.notice),
+      S.active.length ? h('div', {}, h('h4', {}, 'Active now'), h('table', {}, h('tbody', {}, S.active.map(a => h('tr', {}, h('td', {}, lvl(a.level)), h('td', {}, a.title), h('td', { class: 'mono' }, a.component), h('td', { class: 'mut' }, a.detail), h('td', { class: 'mut' }, 'since ' + fmtS(a.since))))))) : h('p', { class: 'mut' }, 'Nothing is alerting right now.'),
+      h('h4', {}, 'What is watched'),
+      h('table', {}, h('tbody', {}, S.kinds.map(k => h('tr', {}, h('td', {}, h('label', {}, h('input', { type: 'checkbox', checked: k.enabled, disabled: !manage, on: { change: guard(box, async ev => { await api('PUT', '/alerts/settings', { kinds: { [k.id]: ev.target.checked } }); notice(box, (ev.target.checked ? 'Enabled: ' : 'Disabled: ') + k.title, true); }) } }), ' ', k.title)), h('td', { class: 'mut' }, k.description))))),
+      h('div', { class: 'row' }, num('Remind every (hours, 0 = never)', 'reminder_hours', 'while a problem lasts'), num('Queue size limit', 'queue_size_max', 'messages (0 = off)'), num('Failed logins limit', 'login_fail_max', 'in 10 minutes (0 = off)')));
+  }
+  function drawRcpt() {
+    const manage = S.can_manage;
+    const rows = R.items.map(x => h('tr', {},
+      h('td', {}, x.label), h('td', {}, x.type === 'user' ? 'user ' + x.username : x.type), h('td', { class: 'mono' }, x.missing_address ? h('span', { class: 'tag bad' }, 'no address') : x.target),
+      h('td', {}, h('div', { class: 'kinds' }, kindBoxes(x.kinds, (id, on) => {
+        const next = on ? [...x.kinds, id] : x.kinds.filter(k => k !== id); x.kinds = next;
+        if (manage) guard(box, async () => { await api('PATCH', '/alerts/recipients/' + x.id, { kinds: next }); notice(box, 'Saved', true); })();
+      }))),
+      h('td', {}, h('span', { class: 'tag ' + (x.disabled ? 'bad' : 'ok') }, x.disabled ? 'off' : 'on')),
+      h('td', { class: 'acts' }, manage && [
+        h('button', { class: 'sec', on: { click: guard(box, async () => { const r = await api('POST', '/alerts/recipients/' + x.id + '/test'); notice(box, r.ok ? 'Test sent to ' + x.label : 'Test failed: ' + r.error, r.ok); await drawHist(); }) } }, 'Send test'),
+        x.type !== 'user' && h('button', { class: 'sec', on: { click: guard(box, async () => { const v = prompt(x.type === 'webhook' ? 'New webhook URL (https://…)' : 'New e-mail address'); if (v) { await api('PATCH', '/alerts/recipients/' + x.id, { target: v }); await load(); } }) } }, 'Change address'),
+        h('button', { class: 'sec', on: { click: guard(box, async () => { await api('PATCH', '/alerts/recipients/' + x.id, { disabled: !x.disabled }); await load(); }) } }, x.disabled ? 'Turn on' : 'Turn off'),
+        h('button', { class: 'danger', on: { click: guard(box, async () => { if (confirm('Delete recipient ' + x.label + '?')) { await api('DELETE', '/alerts/recipients/' + x.id); await load(); } }) } }, 'Delete')])));
+    const kids = [h('h3', {}, 'Who receives what'),
+      rows.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Channel', 'Address', 'Receives', 'Status', ''].map(t => h('th', {}, t)))), h('tbody', {}, rows)) : h('p', { class: 'mut' }, 'Nobody receives alerts yet: nothing is sent until you add a recipient.')];
+    if (manage) {
+      const type = h('select', {}, [['email', 'E-mail address'], ['webhook', 'Webhook (Slack, Teams, …)'], ['user', 'A user of this interface']].map(([v, t]) => h('option', { value: v }, t)));
+      const label = h('input', { placeholder: 'name, e.g. On-call' }), target = h('input', { class: 'wide', placeholder: 'ops@example.com or https://hooks.example.com/…' });
+      const user = h('select', {}, R.users.map(u => h('option', { value: u.id }, u.username + (u.has_email ? '' : ' (no e-mail yet)'))));
+      let sel = ['service_down', 'queue', 'relay', 'disk'];
+      const kindsBox = h('div', { class: 'kinds' }, kindBoxes(sel, (id, on) => { sel = on ? [...sel, id] : sel.filter(k => k !== id); }));
+      const sync = () => { target.style.display = type.value === 'user' ? 'none' : ''; user.style.display = type.value === 'user' ? '' : 'none'; };
+      type.addEventListener('change', sync);
+      kids.push(h('h4', {}, 'Add a recipient'), h('div', { class: 'row' }, h('label', {}, 'Channel', type), h('label', {}, 'Name', label), h('label', {}, 'Address', target, user)), kindsBox,
+        h('button', { on: { click: guard(box, async () => { await api('POST', '/alerts/recipients', { type: type.value, label: label.value, target: target.value, user_id: type.value === 'user' ? parseInt(user.value, 10) : 0, kinds: sel }); notice(box, 'Recipient added', true); await load(); }) } }, 'Add recipient'));
+      setTimeout(sync, 0);
+    }
+    rc.replaceChildren(...kids);
+  }
+  async function drawHist() {
+    const d = await api('GET', '/alerts/history');
+    hist.replaceChildren(h('h3', {}, 'Recent alerts (30 days)'), d.items.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'State', 'Alert', 'Detail', 'To', 'Result'].map(t => h('th', {}, t)))),
+      h('tbody', {}, d.items.map(x => h('tr', {}, h('td', {}, fmtS(x.ts)), h('td', {}, x.state, ' ', lvl(x.level)), h('td', {}, x.title), h('td', { class: 'mut' }, x.detail), h('td', {}, x.recipient + ' (' + x.channel + ')'),
+        h('td', {}, h('span', { class: 'tag ' + (x.result === 'sent' ? 'ok' : 'bad') }, x.result)))))) : h('p', { class: 'mut' }, 'No alert has been sent yet.'));
+  }
+  main.replaceChildren(box, top, rc, hist);
   await load();
 }
 

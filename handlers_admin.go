@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -10,7 +11,7 @@ import (
 // ---------- users ----------
 
 func (a *App) listUsers(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {
-	rows, err := a.db.r.Query(`SELECT id,username,role,disabled,must_change,created_at,COALESCE(last_login,0) FROM users ORDER BY id`)
+	rows, err := a.db.r.Query(`SELECT id,username,role,disabled,must_change,created_at,COALESCE(last_login,0),email_enc FROM users ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -20,8 +21,10 @@ func (a *App) listUsers(w http.ResponseWriter, r *http.Request, p *Principal) (a
 		var id, created, last int64
 		var u, role string
 		var dis, must int
-		rows.Scan(&id, &u, &role, &dis, &must, &created, &last)
-		items = append(items, map[string]any{"id": id, "username": u, "role": role, "disabled": dis == 1, "must_change": must == 1, "created_at": created, "last_login": last})
+		var enc []byte
+		rows.Scan(&id, &u, &role, &dis, &must, &created, &last, &enc)
+		items = append(items, map[string]any{"id": id, "username": u, "role": role, "disabled": dis == 1, "must_change": must == 1, "created_at": created, "last_login": last,
+			"email": a.keys.openEmail(enc)})
 	}
 	return map[string]any{"items": items}, nil
 }
@@ -83,6 +86,7 @@ func (a *App) patchUser(w http.ResponseWriter, r *http.Request, p *Principal) (a
 		Role     *string `json:"role"`
 		Disabled *bool   `json:"disabled"`
 		Password *string `json:"password"`
+		Email    *string `json:"email"` // address for alert mail; "" removes it
 	}
 	if err := readJSON(r, &in); err != nil {
 		return nil, err
@@ -122,6 +126,20 @@ func (a *App) patchUser(w http.ResponseWriter, r *http.Request, p *Principal) (a
 		a.db.w.Exec(`UPDATE users SET pass_hash=?, must_change=1 WHERE id=?`, string(h), id)
 		a.db.w.Exec(`DELETE FROM sessions WHERE user_id=?`, id)
 		changes["password_reset"] = true
+	}
+	if in.Email != nil {
+		em := strings.TrimSpace(*in.Email)
+		if em == "" {
+			a.db.w.Exec(`UPDATE users SET email_enc=NULL WHERE id=?`, id)
+			changes["email"] = "removed"
+		} else {
+			ok, err := a.parseEmails([]string{em})
+			if err != nil {
+				return nil, err
+			}
+			a.db.w.Exec(`UPDATE users SET email_enc=? WHERE id=?`, a.keys.sealEmail(ok[0]), id)
+			changes["email"] = maskEmail(ok[0])
+		}
 	}
 	if in.Role != nil {
 		a.db.w.Exec(`DELETE FROM sessions WHERE user_id=?`, id) // permissions changed: force re-login

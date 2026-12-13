@@ -41,3 +41,9 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 pre{white-space:pre-wrap;word-break:break-all;margin:8px 0 0;max-height:320px;overflow:auto}
 details summary{cursor:pointer}
 .wide{width:100%;box-sizing:border-box}
+.msg.warn{color:var(--warn);border-color:var(--warn)}
+.kinds{display:flex;flex-wrap:wrap;gap:4px 14px;max-width:560px}
+.chk{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:12px}
+.chk input,td>label>input[type=checkbox]{width:auto;margin:0}
+.row>label>input.short{display:inline-block;width:90px}
+td>label{display:inline-flex;align-items:center;gap:8px}

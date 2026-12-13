@@ -67,6 +67,8 @@ Disabling or deleting a client also deletes queued mail addressed only to them. 
 activity log with ripgrep, follows each message by queue id and shows the whole story (time, client IP, original sender, mask -> real
 address, relay answer).
 
+**Alerts**: the **Alerts** page (and `/api/v1/alerts/*`) tells people when something goes wrong, without anyone watching the dashboard. An admin chooses which alert kinds are on (core service down, mail not draining, queue too large, relay failing, disk low, certificate expiring, logs cannot be written, many failed logins, any other warning) and **who receives which kind**: each recipient (a user of the interface with an address on the Users page, a free e-mail address, or a webhook URL) has its own list of kinds, so on-call gets disk and queue alerts while someone else gets only relay alerts. An alert fires after a problem has lasted two checks in a row (30 s apart), is repeated as a reminder every N hours (default 6, 0 = never) and a recovery is announced once. Alerts that fire together go out as one message per recipient. State survives a restart (no storm after a reboot); a failed delivery is retried for an hour; every attempt is kept 30 days in the *Recent alerts* list. Nothing is sent until a recipient is added. **E-mail alerts leave through this server's own Postfix and its relay**: if Postfix or the relay is what is broken, an e-mail alert may not arrive (it waits in the queue and goes out when mail flows again), so add at least one **webhook** recipient (Slack, Teams, Mattermost and similar incoming webhooks read the `text` field; the JSON also carries `events`) for the kinds you cannot afford to miss. Webhooks must be `https://`, may not point at private or local addresses (checked at connect time) and are not redirected; the URL is stored encrypted and shown only masked. The text of an alert holds component names, levels and counts, never client addresses or message content.
+
 **Observability**: dashboard counters, Health page, public `/healthz`, authenticated Prometheus `/metrics`, HTTP access log (section 8).
 
 **Security**: STARTTLS on the platform-facing SMTP port (optional or required) and an optional implicit-TLS port (465), post-quantum key exchange, roles, bcrypt passwords with forced change, login throttling (8 failures per address or per username in 15 minutes block further attempts; addresses on the **trusted login list**, managed by a superadmin, are never blocked and never cause a block, but still need the right username and password), `HttpOnly` + `SameSite=Strict` session cookies (12 h), CSRF
@@ -83,6 +85,8 @@ header, strict CSP, API keys stored hashed and shown once, real addresses encryp
 | activity feed, log search | x | x | x (masked, exact terms only) | | |
 | audit log, verify chain | x | | x | | |
 | users, sources, API keys, trusted login addresses, certificates | x | | | | |
+| alerts: read / change settings and recipients | x / x | x / x | x (addresses masked) / | | |
+| set a user's alert e-mail address | x | | | | |
 | stats (dashboard) | x | x | x | x | |
 | health detail | x | x | x | | x |
 | `/metrics` | x | | | | x |
@@ -135,7 +139,7 @@ recent days stay plain text because ripgrep reads plain files about 10x faster t
 | `GET /metrics` | `metrics:read` (API key role `monitor`) | Prometheus text: mail events, lookup/policy latency histograms, errors, queue depth and age, relay failure ratio, DB size, disk free, goroutines, memory, open files, HTTP status classes, dropped log lines. No addresses, refs or paths. |
 
 Thresholds: queue oldest message warn 30 min / crit 4 h; relay failures warn 10% / crit 50% (last hour); disk free warn < 15% or 5 GB /
-crit < 5% or 1 GB. Host CPU, memory, network and disk IOPS are not collected: run node_exporter or similar. No alert delivery yet (B-010).
+crit < 5% or 1 GB. Host CPU, memory, network and disk IOPS are not collected: run node_exporter or similar. Alert delivery (e-mail and webhook) is described under **Alerts** in section 4; Prometheus alert rules on `/metrics` keep working in parallel.
 
 ## 9. Configuration (`ALIASBOX_*`)
 
@@ -153,6 +157,7 @@ crit < 5% or 1 GB. Host CPU, memory, network and disk IOPS are not collected: ru
 | `COOKIE_SECURE` | `true` (`false` with `ALLOW_PLAIN_HTTP`) | `Secure` flag on the session cookie; an explicit value always wins. |
 | `TRUST_PROXY` | `false` | Read the client address from `X-Forwarded-For` (the last entry) — only on connections that come from `TRUSTED_PROXIES`, and only with `BEHIND_PROXY=true`; otherwise AliasBox refuses to start. A caller who reaches port 8080 directly cannot forge an address (login throttle, trusted-login exemption, audit IPs). |
 | `TRUSTED_PROXIES` | `127.0.0.1,::1` | IPs or CIDR ranges of your reverse proxy. `0.0.0.0/0` and `::/0` are refused. |
+| `ALERT_ALLOW_PRIVATE_WEBHOOKS` | `false` | Alert webhooks must be `https://` and point at public addresses. Set this to allow plain `http://` and private/local addresses (a lab, an internal chat server). |
 | `ALLOW_REMOTE_HOOKS` | `false` | `MAP_ADDR` and `POLICY_ADDR` (Postfix's alias lookup and sender policy) have no authentication and the lookup returns real destination addresses, so they must be on loopback. Set this only if Postfix runs on another host and the path is firewalled. |
 | `MAP_ADDR`, `POLICY_ADDR` | `127.0.0.1:9001`, `127.0.0.1:9002` | Postfix hook listeners. |
 | `SMTP_CHECK` | `127.0.0.1:25` | Where the health check probes Postfix. |
@@ -184,6 +189,7 @@ All under `/api/v1`, `Authorization: Bearer abk_...` or the UI session cookie (s
 | Logs | `GET /logs/search`, `GET /activity`, `GET /audit`, `GET /audit/verify` |
 | Queue | `GET /queue`, `POST /queue/{id}/retry`, `POST /queue/{id}/cancel` |
 | Admin | `/users`, `/sources`, `/apikeys`, `/trusted-logins`, `/certificates` (superadmin) |
+| Alerts | `GET/PUT /alerts/settings`, `GET/POST /alerts/recipients`, `PATCH/DELETE /alerts/recipients/{id}`, `POST /alerts/recipients/{id}/test`, `GET /alerts/history` (admin; auditor read-only) |
 | Status | `GET /stats`, `GET /health`; outside `/api/v1`: `GET /healthz`, `GET /metrics` |
 
 ### Web UI and API over HTTPS

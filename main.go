@@ -39,6 +39,8 @@ type App struct {
 	healthTTL    time.Duration // 0 = no caching (tests)
 	cnt          *Counters
 	lg           *loginLimiter
+	alertOnce    sync.Once
+	alertEng     *alertEngine // alert watcher state (alerts.go)
 }
 
 func main() {
@@ -121,6 +123,7 @@ func main() {
 	go a.serveMap(mapLn)
 	go a.servePolicy(polLn)
 	go a.tailMailLog(ctx)
+	go a.alertLoop(ctx)
 	go func() { // housekeeping: compress/expire activity logs, drop expired sessions
 		for {
 			maintainActLogs(cfg.LogDir, cfg.RetainDays, cfg.CompressAfter)

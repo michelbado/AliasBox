@@ -67,6 +67,20 @@ CREATE INDEX clients_disabled ON clients(disabled, id);
 CREATE TABLE trusted_logins(
   id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, cidrs TEXT NOT NULL,
   disabled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+`, `
+-- v4: alerts (B-010): optional address per user, settings, recipients (what each one receives), state per alert, history
+ALTER TABLE users ADD COLUMN email_enc BLOB;
+CREATE TABLE alert_settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE alert_recipients(
+  id INTEGER PRIMARY KEY, label TEXT NOT NULL, type TEXT NOT NULL, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  target_enc BLOB, kinds TEXT NOT NULL DEFAULT '', disabled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE alert_state(
+  key TEXT PRIMARY KEY, kind TEXT NOT NULL, component TEXT NOT NULL, level TEXT NOT NULL, since INTEGER NOT NULL,
+  last_sent INTEGER NOT NULL, detail TEXT NOT NULL DEFAULT '');
+CREATE TABLE alert_history(
+  id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, kind TEXT NOT NULL, component TEXT NOT NULL, state TEXT NOT NULL, level TEXT NOT NULL,
+  detail TEXT NOT NULL, recipient TEXT NOT NULL, channel TEXT NOT NULL, result TEXT NOT NULL);
+CREATE INDEX alert_history_ts ON alert_history(ts);
 `}
 
 func openDB(dir string) (*DB, error) {

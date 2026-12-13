@@ -31,6 +31,8 @@ type Metrics struct {
 	auditFailures     atomic.Int64
 	auditSuppressed   atomic.Int64 // failed/blocked logins not written to the audit because of the flood limit
 	loginFailed       atomic.Int64
+	alertsSent        atomic.Int64
+	alertsFailed      atomic.Int64
 	mapLat            Hist // socketmap lookups (Postfix -> alias -> destinations)
 	mapErrors         atomic.Int64
 	polLat            Hist // policy decisions
@@ -177,6 +179,9 @@ func (a *App) metricsHandler(w http.ResponseWriter, r *http.Request, pr *Princip
 	}
 	p.head("aliasbox_logins_failed_total", "counter", "Failed UI logins.")
 	p.sample("aliasbox_logins_failed_total", metrics.loginFailed.Load())
+	p.head("aliasbox_alert_deliveries_total", "counter", "Alert messages delivered (result=sent) or not delivered (result=failed)")
+	p.sample(`aliasbox_alert_deliveries_total{result="sent"}`, metrics.alertsSent.Load())
+	p.sample(`aliasbox_alert_deliveries_total{result="failed"}`, metrics.alertsFailed.Load())
 
 	p.head("aliasbox_mail_events_total", "counter", "Mail events by action (policy decisions and Postfix delivery outcomes), since start.")
 	tot := a.cnt.Totals()
