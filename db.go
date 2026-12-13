@@ -85,6 +85,13 @@ CREATE INDEX alert_history_ts ON alert_history(ts);
 -- v5: limits per API key (B-038): addresses the key may be used from (empty = any), changes per hour (0 = no limit)
 ALTER TABLE api_keys ADD COLUMN allowed_ips TEXT NOT NULL DEFAULT '';
 ALTER TABLE api_keys ADD COLUMN write_per_hour INTEGER NOT NULL DEFAULT 10000;
+`, `
+-- v6: two-factor sign-in (B-008): TOTP secret (encrypted), enabled flag, last accepted time step (no replay), single-use recovery codes (hashed)
+ALTER TABLE users ADD COLUMN totp_enc BLOB;
+ALTER TABLE users ADD COLUMN totp_pending_enc BLOB;
+ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE totp_recovery(user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, code_hash TEXT NOT NULL, PRIMARY KEY(user_id, code_hash));
 `}
 
 func openDB(dir string) (*DB, error) {

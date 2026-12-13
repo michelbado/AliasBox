@@ -48,6 +48,10 @@ Speed (4 cores, synthetic Postfix log of ~1 GB/day ≈ 1.3 M mails/day ≈ 54 k 
 
 The **Alerts** page (admin; auditor read-only) switches alert kinds on or off and decides **who receives which kind**: users with an address, free e-mail addresses or webhook URLs, each with their own list of kinds. Alerts fire after two bad checks in a row (30 s apart), repeat as reminders (default 6 h) and announce recovery; state survives restarts; failed deliveries are retried for an hour; history is kept 30 days. E-mail goes out through this server's Postfix and relay, so it may not arrive when those are what is broken: add a webhook recipient for what you cannot miss. Webhooks need https and a public address (`ALIASBOX_ALERT_ALLOW_PRIVATE_WEBHOOKS=true` for labs). API: `/api/v1/alerts/*`.
 
+## Two-factor sign-in
+
+TOTP codes (authenticator app) plus 10 single-use recovery codes for the web UI. **Mandatory for superadmin and admin** by default (`ALIASBOX_2FA_REQUIRED_ROLES`, `none` to switch the requirement off): until it is set up, such a user can only reach the setup screen. Codes work once, five wrong codes end the sign-in, failures block the user for 15 minutes, secrets are encrypted. API keys are unaffected. Lost device: recovery code, *Reset* by a superadmin on the Users page, or `aliasbox reset-2fa <user>` on the host.
+
 ## API key limits
 
 Each API key has an optional **allowed-from list** (IPs/CIDRs; other addresses get 401 and an audit row), a **changes-per-hour limit** (default 10,000, 0 = none; bulk calls count one per client; over the limit: `429` with `Retry-After`, nothing changes) and an alert when one key changes destinations or deletes/renames clients and masked addresses in bulk (default more than 50 in 10 minutes). Managed on the API keys page or with `allowed_ips` / `write_per_hour` on `POST/PATCH /apikeys`. A leaked key used from another network is useless, and one used from your own network is slowed and reported.
@@ -94,6 +98,8 @@ GET    /logs/search?q=&from=YYYY-MM-DD&to=YYYY-MM-DD      GET /activity?ip=&alia
 GET    /queue?queue=&q=&limit=      POST /queue/{id}/retry|cancel          (Postfix queue)
 GET    /audit?...          GET /audit/verify
 users, sources (allowed sender IPs), apikeys: GET/POST/PATCH/DELETE (superadmin; PATCH /users/{id} also takes "email" for alert mail)
+POST /auth/login -> {mfa_required,mfa_token} when two-factor is on; POST /auth/login/2fa {mfa_token,code}
+GET /me/2fa      POST /me/2fa/setup|enable|disable|recovery-codes      POST /users/{id}/2fa/reset (superadmin)
 GET/PUT /alerts/settings      GET/POST /alerts/recipients {"type":"email|webhook|user","label":..,"target":..,"kinds":[..]}
 PATCH/DELETE /alerts/recipients/{id}      POST /alerts/recipients/{id}/test      GET /alerts/history
 ```

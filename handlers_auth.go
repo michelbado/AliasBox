@@ -16,6 +16,13 @@ func (a *App) registerRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /metrics", a.route("metrics:read", a.metricsHandler))
 	const v = "/api/v1"
 	m.HandleFunc("POST "+v+"/auth/login", a.route("-", a.login))
+	m.HandleFunc("POST "+v+"/auth/login/2fa", a.route("-", a.login2FA))
+	m.HandleFunc("GET "+v+"/me/2fa", a.route("", a.twofaStatus))
+	m.HandleFunc("POST "+v+"/me/2fa/setup", a.route("", a.twofaSetup))
+	m.HandleFunc("POST "+v+"/me/2fa/enable", a.route("", a.twofaEnable))
+	m.HandleFunc("POST "+v+"/me/2fa/disable", a.route("", a.twofaDisable))
+	m.HandleFunc("POST "+v+"/me/2fa/recovery-codes", a.route("", a.twofaNewRecoveryCodes))
+	m.HandleFunc("POST "+v+"/users/{id}/2fa/reset", a.route("users:manage", a.twofaReset))
 	m.HandleFunc("POST "+v+"/auth/logout", a.route("", a.logout))
 	m.HandleFunc("GET "+v+"/me", a.route("", a.me))
 	m.HandleFunc("GET "+v+"/session", a.route("-", a.session))
@@ -115,8 +122,8 @@ func (a *App) login(w http.ResponseWriter, r *http.Request, _ *Principal) (any, 
 	}
 	var id int64
 	var hash, role string
-	var disabled, must int
-	err := a.db.r.QueryRow(`SELECT id,pass_hash,role,disabled,must_change FROM users WHERE username=?`, in.Username).Scan(&id, &hash, &role, &disabled, &must)
+	var disabled, must, totp int
+	err := a.db.r.QueryRow(`SELECT id,pass_hash,role,disabled,must_change,totp_enabled FROM users WHERE username=?`, in.Username).Scan(&id, &hash, &role, &disabled, &must, &totp)
 	if err == sql.ErrNoRows {
 		bcrypt.CompareHashAndPassword(dummyHash, []byte(in.Password)) // equalise timing
 	}
@@ -129,6 +136,14 @@ func (a *App) login(w http.ResponseWriter, r *http.Request, _ *Principal) (any, 
 		a.auditUnauth(Event{Kind: "admin", Actor: in.Username, IP: ip, Action: "auth.login_failed", Object: in.Username})
 		return nil, &apiErr{401, "invalid credentials"}
 	}
+	if totp == 1 { // password is right: the session starts only after a valid code (login2fa)
+		return map[string]any{"mfa_required": true, "mfa_token": a.mfaBegin(id, in.Username, role, must == 1, ip)}, nil
+	}
+	return a.startSession(w, r, id, in.Username, role, must == 1, ip, "")
+}
+
+// startSession creates the session cookie after a complete sign-in (password, and the code when two-factor is on).
+func (a *App) startSession(w http.ResponseWriter, r *http.Request, id int64, name, role string, must bool, ip, method string) (any, error) {
 	tok := randSecret(48)
 	now := time.Now()
 	exp := now.Add(12 * time.Hour)
@@ -137,9 +152,13 @@ func (a *App) login(w http.ResponseWriter, r *http.Request, _ *Principal) (any, 
 	}
 	a.db.w.Exec(`UPDATE users SET last_login=? WHERE id=?`, now.Unix(), id)
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: tok, Path: "/", Expires: exp, HttpOnly: true, Secure: a.cfg.CookieSecure, SameSite: http.SameSiteStrictMode})
-	a.audit.LogSync(Event{Kind: "admin", Actor: in.Username, IP: ip, Action: "auth.login", Object: in.Username})
-	setActor(r, in.Username) // only successful logins: a failed attempt may contain a mistyped password
-	return map[string]any{"username": in.Username, "role": role, "must_change": must == 1}, nil
+	var det map[string]any
+	if method != "" {
+		det = map[string]any{"second_factor": method}
+	}
+	a.audit.LogSync(Event{Kind: "admin", Actor: name, IP: ip, Action: "auth.login", Object: name, Detail: det})
+	setActor(r, name) // only successful logins: a failed attempt may contain a mistyped password
+	return map[string]any{"username": name, "role": role, "must_change": must}, nil
 }
 
 func (a *App) logout(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {
@@ -156,7 +175,7 @@ func (a *App) me(w http.ResponseWriter, r *http.Request, p *Principal) (any, err
 	for k := range rolePerms[p.Role] {
 		perms = append(perms, k)
 	}
-	return map[string]any{"username": p.Name, "role": p.Role, "must_change": p.Must, "permissions": perms}, nil
+	return map[string]any{"username": p.Name, "role": p.Role, "must_change": p.Must, "permissions": perms, "need_2fa": p.Need2FA, "totp": p.TOTP}, nil
 }
 
 // session lets the UI ask "am I signed in?" without provoking a 401 (and a browser console error) when signed out.

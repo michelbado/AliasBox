@@ -47,3 +47,4 @@ details summary{cursor:pointer}
 .chk input,td>label>input[type=checkbox]{width:auto;margin:0}
 .row>label>input.short{display:inline-block;width:90px}
 td>label{display:inline-flex;align-items:center;gap:8px}
+.secretkey{font-size:16px;letter-spacing:2px;word-break:break-all}

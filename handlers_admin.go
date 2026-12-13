@@ -11,7 +11,7 @@ import (
 // ---------- users ----------
 
 func (a *App) listUsers(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {
-	rows, err := a.db.r.Query(`SELECT id,username,role,disabled,must_change,created_at,COALESCE(last_login,0),email_enc FROM users ORDER BY id`)
+	rows, err := a.db.r.Query(`SELECT id,username,role,disabled,must_change,created_at,COALESCE(last_login,0),email_enc,totp_enabled FROM users ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -22,9 +22,10 @@ func (a *App) listUsers(w http.ResponseWriter, r *http.Request, p *Principal) (a
 		var u, role string
 		var dis, must int
 		var enc []byte
-		rows.Scan(&id, &u, &role, &dis, &must, &created, &last, &enc)
+		var totp int
+		rows.Scan(&id, &u, &role, &dis, &must, &created, &last, &enc, &totp)
 		items = append(items, map[string]any{"id": id, "username": u, "role": role, "disabled": dis == 1, "must_change": must == 1, "created_at": created, "last_login": last,
-			"email": a.keys.openEmail(enc)})
+			"email": a.keys.openEmail(enc), "totp": totp == 1})
 	}
 	return map[string]any{"items": items}, nil
 }

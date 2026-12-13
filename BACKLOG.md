@@ -12,7 +12,6 @@ Priority: P1 = before production use, P2 = soon after, P3 = nice to have.
 | B-047 | P3 | Provider webhook adapters for final delivery status | The relay accepting a mail is not the same as the inbox getting it. Optional adapters (SMTP2GO, Brevo, SES, Mailgun) could feed delivered/bounced/spam status into the Bounces page; provider-neutral behaviour (C-073) is the default and stays. |
 | B-019 | P2 | Sender authentication beyond IP | SMTP AUTH for platforms with changing IPs (Dovecot SASL or Postfix cyrus), or TLS client certificates. Currently IP/CIDR allowlist only. |
 | B-027 | P2 | Abuse limits per source | Postfix anvil limits (`smtpd_client_message_rate_limit`, connection limits) driven from Sources; alerting on spikes and on rejected/unauthorized floods. |
-| B-008 | P2 | 2FA (TOTP) for UI users | Mandatory for superadmin/admin. |
 | B-006 | P3 | Retention for the admin audit log | Admin audit stays in SQLite (small). Define archive/legal-hold policy; chain must survive archiving (anchor hash). Mail logs: `ALIASBOX_RETAIN_DAYS`. |
 | B-011 | P3 | Optional direct delivery with DKIM/SPF/DMARC | Per-domain DKIM keys, only if sending without the relay. |
 | B-015 | P3 | Pin Go version in `go.mod` | go.mod says `go 1.26.0` because the toolchain was auto-downloaded; decide the minimum supported version. |

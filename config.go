@@ -47,6 +47,7 @@ type Config struct {
 	AllowRemoteHooks bool
 	// Alert webhooks may point at private/local addresses and use plain http (labs, an internal chat server). Default: https and public addresses only.
 	AlertAllowPrivate bool
+	Require2FA        []string // roles that must use two-factor sign-in (default superadmin and admin)
 	HTTPCert          string
 	HTTPKey           string
 
@@ -121,6 +122,16 @@ func loadConfig() (*Config, error) {
 	for _, d := range strings.Split(env("DOMAINS", ""), ",") {
 		if d = strings.ToLower(strings.TrimSpace(d)); d != "" {
 			c.Domains = append(c.Domains, d)
+		}
+	}
+	if v := strings.ToLower(strings.TrimSpace(env("2FA_REQUIRED_ROLES", "superadmin,admin"))); v != "none" {
+		for _, r := range strings.Split(v, ",") {
+			if r = strings.TrimSpace(r); r == "" {
+				continue
+			} else if !validRole(r) || r == "integration" || r == "monitor" {
+				return nil, fmt.Errorf("ALIASBOX_2FA_REQUIRED_ROLES: %q is not a role that signs in to the web interface (superadmin, admin, auditor, or none)", r)
+			}
+			c.Require2FA = append(c.Require2FA, r)
 		}
 	}
 	for _, d := range []string{c.DataDir, c.LogDir} {
@@ -331,4 +342,14 @@ func (c *Config) QueueLifetimeText() string {
 		return v
 	}
 	return "1d"
+}
+
+// requires2FA: this role may only use the web interface with two-factor sign-in.
+func (c *Config) requires2FA(role string) bool {
+	for _, r := range c.Require2FA {
+		if r == role {
+			return true
+		}
+	}
+	return false
 }

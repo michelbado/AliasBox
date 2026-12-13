@@ -61,6 +61,8 @@ Only the envelope sender is rewritten (to `ALIASBOX_ENVELOPE_FROM`); headers are
 Search plus paging instead of listing (1M+ rows stay at 1-100 ms); bulk import of up to 5,000 clients per call.
 Disabling or deleting a client also deletes queued mail addressed only to them. Disabling or deleting **one masked address** deletes the queued messages that came in only through it (Postfix remembers the original address in the queue file; the helper verb `recipients <id>` reads just those envelope lines, never the message). Messages that also carry another alias or client stay.
 
+**Two-factor sign-in (TOTP)**: people signing in to the web interface can protect their account with a 6-digit code from an authenticator app (Google/Microsoft Authenticator, Aegis, 1Password, …). It is **mandatory for superadmin and admin** by default (`ALIASBOX_2FA_REQUIRED_ROLES`, default `superadmin,admin`; add `auditor`, or `none` to make it optional for everyone): a user of such a role who has not set it up can sign in with the password but may only open the setup screen, so on the first login after an upgrade every admin enrols. Set up on the **Account** page: type the shown key into the app (or open the `otpauth` link on the phone), enter the current code, and keep the 10 **recovery codes** (shown once, each works once). After the password, the sign-in asks for the code; a code works once (no replay), one step of clock drift is accepted, five wrong codes end that sign-in and further failures block the user for 15 minutes (trusted login addresses do not exempt the code step). The secret is stored encrypted; nothing secret reaches logs or the audit trail. **API keys are not affected** (they authenticate with the bearer token only and never use the sign-in). A role that must use it cannot turn it off. **Lost phone**: use a recovery code, ask a superadmin to press *Reset* on the Users page (ends the user's sessions), or on the host run `aliasbox reset-2fa <user>` (audited). There is no QR code (the interface serves no images); the setup key works in every app.
+
 **API key limits**: a leaked `integration` key could redirect any client's mail, so every key has (1) an **allowed-from list** of IPs/CIDRs (empty = any address, the old behaviour; a key used from elsewhere is answered 401 like a wrong key and the attempt is audited; `/0` ranges are refused), (2) a **changes-per-hour limit** (default 10,000, 0 = no limit; every create/update/delete counts one, a bulk call counts one per client; over the limit the answer is `429` with `Retry-After`, nothing is changed, and the refusal is audited; reading is never limited; people signed in to the UI are not affected; counters are in memory and restart empty), and (3) the alert **An API key changed many destinations** (more than 50 destination changes, client deletions, masked-address deletions or renames by one key in 10 minutes, settable on the Alerts page). Set them when creating a key or on the **API keys** page.
 
 **Queue**: view, retry and cancel messages in the Postfix queue from the UI/API.
@@ -87,6 +89,7 @@ header, strict CSP, API keys stored hashed and shown once, real addresses encryp
 | activity feed, log search | x | x | x (masked, exact terms only) | | |
 | audit log, verify chain | x | | x | | |
 | users, sources, API keys, trusted login addresses, certificates | x | | | | |
+| own two-factor sign-in (set up, recovery codes) | x (required) | x (required) | x (optional) | not applicable | not applicable |
 | alerts: read / change settings and recipients | x / x | x / x | x (addresses masked) / | | |
 | set a user's alert e-mail address | x | | | | |
 | stats (dashboard) | x | x | x | x | |
@@ -159,6 +162,7 @@ crit < 5% or 1 GB. Host CPU, memory, network and disk IOPS are not collected: ru
 | `COOKIE_SECURE` | `true` (`false` with `ALLOW_PLAIN_HTTP`) | `Secure` flag on the session cookie; an explicit value always wins. |
 | `TRUST_PROXY` | `false` | Read the client address from `X-Forwarded-For` (the last entry) — only on connections that come from `TRUSTED_PROXIES`, and only with `BEHIND_PROXY=true`; otherwise AliasBox refuses to start. A caller who reaches port 8080 directly cannot forge an address (login throttle, trusted-login exemption, audit IPs). |
 | `TRUSTED_PROXIES` | `127.0.0.1,::1` | IPs or CIDR ranges of your reverse proxy. `0.0.0.0/0` and `::/0` are refused. |
+| `2FA_REQUIRED_ROLES` | `superadmin,admin` | Roles that must use two-factor sign-in (comma separated: `superadmin`, `admin`, `auditor`) or `none`. Others may still enable it themselves. |
 | `ALERT_ALLOW_PRIVATE_WEBHOOKS` | `false` | Alert webhooks must be `https://` and point at public addresses. Set this to allow plain `http://` and private/local addresses (a lab, an internal chat server). |
 | `ALLOW_REMOTE_HOOKS` | `false` | `MAP_ADDR` and `POLICY_ADDR` (Postfix's alias lookup and sender policy) have no authentication and the lookup returns real destination addresses, so they must be on loopback. Set this only if Postfix runs on another host and the path is firewalled. |
 | `MAP_ADDR`, `POLICY_ADDR` | `127.0.0.1:9001`, `127.0.0.1:9002` | Postfix hook listeners. |
@@ -186,7 +190,7 @@ All under `/api/v1`, `Authorization: Bearer abk_...` or the UI session cookie (s
 
 | Area | Endpoints |
 |---|---|
-| Session | `POST /auth/login`, `POST /auth/logout`, `GET /session`, `GET /me`, `POST /me/password` |
+| Session | `POST /auth/login` (answers `mfa_required` + `mfa_token` when the user has two-factor), `POST /auth/login/2fa`, `GET /me/2fa`, `POST /me/2fa/setup|enable|disable|recovery-codes`, `POST /users/{id}/2fa/reset` (superadmin), `POST /auth/logout`, `GET /session`, `GET /me`, `POST /me/password` |
 | Clients | `GET/POST /clients`, `POST /clients/bulk`, `GET/PATCH/DELETE /clients/{id}`, `GET/POST /clients/{id}/aliases`, `PATCH/DELETE /aliases/{id}` |
 | Logs | `GET /logs/search`, `GET /activity`, `GET /audit`, `GET /audit/verify` |
 | Queue | `GET /queue`, `POST /queue/{id}/retry`, `POST /queue/{id}/cancel` |
@@ -316,6 +320,7 @@ Not covered by these numbers: a sustained run through a real relay, TLS on inbou
 * **Install / upgrade**: `sudo ./deploy/install.sh` (re-running it is the upgrade; migrations run at start; snapshot if `sqlite3` exists).
 * **First login**: user `admin`, one-time password printed once (`journalctl -u aliasbox | grep -A3 "FIRST RUN"`), change forced.
 * **Lost admin password**: `aliasbox reset-password <user>` on the host (audited).
+* **Lost authenticator and recovery codes**: `aliasbox reset-2fa <user>` on the host (audited), or *Reset* on the Users page by a superadmin.
 * **Backup**: `DATA/aliasbox.db` (use `sqlite3 ... ".backup"`), **`master.key` separately**, `/etc/aliasbox/aliasbox.env`, and the log directories if you need history.
 * **Restart behaviour**: while AliasBox is down Postfix answers `451` and keeps mail queued; nothing is lost or wrongly rejected.
 * **Add a platform**: add its IP/CIDR under *Sources*, then create clients (UI, API or bulk import).

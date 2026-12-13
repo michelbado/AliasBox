@@ -31,7 +31,7 @@ MASK_DOMAIN = os.environ.get("MASK_DOMAIN", "notify.maskdomain.local")
 MASK_ALIAS = os.environ.get("MASK_ALIAS", "mask1")
 MASK = f"{MASK_ALIAS}@{MASK_DOMAIN}"
 SHOW = os.environ.get("SHOW") == "1"
-env = dict(os.environ, ALIASBOX_DOMAINS=os.environ.get("MASK_DOMAIN", "notify.maskdomain.local"), ALIASBOX_HOSTNAME="mx.test.local",
+env = dict(os.environ, ALIASBOX_2FA_REQUIRED_ROLES="none", ALIASBOX_DOMAINS=os.environ.get("MASK_DOMAIN", "notify.maskdomain.local"), ALIASBOX_HOSTNAME="mx.test.local",
            ALIASBOX_ENVELOPE_FROM=os.environ.get("ALIASBOX_ENVELOPE_FROM", creds["RELAY_USER"]),
            ALIASBOX_RELAY_HOST=f'{creds["RELAY_HOST"]}:{creds["RELAY_PORT"]}', ALIASBOX_RELAY_USER=creds["RELAY_USER"], ALIASBOX_RELAY_PASS=creds["RELAY_PASS"],
            ALIASBOX_RELAY_TLS=os.environ.get("ALIASBOX_RELAY_TLS", "verify"),

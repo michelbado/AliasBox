@@ -24,7 +24,8 @@ async function api(method, path, body) {
   });
   let data = {};
   try { data = await r.json(); } catch (_) {}
-  if (r.status === 401 && path !== '/auth/login' && path !== '/me') { me = null; render(); throw new Error('session expired'); }
+  if (r.status === 401 && data.error === 'authentication required' && path !== '/auth/login' && path !== '/me') { // other 401s (wrong password or code) are answers, not an expired session
+    me = null; render(); throw new Error('session expired'); }
   if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
   return data;
 }
@@ -43,13 +44,14 @@ async function render() {
   if (!me) { try { const s = await api('GET', '/session'); me = s.authenticated ? s : null; } catch (_) { me = null; } }
   if (!me) return loginView();
   if (me.must_change) return passwordView(true);
+  if (me.need_2fa) return twofaForced();
   const main = h('main');
   const nav = h('nav', {}, NAV.filter(n => !n[2] || can(n[2])).map(([k, label]) =>
     h('a', { class: k === view ? 'on' : '', on: { click: () => { view = k; render(); } } }, label)));
   $app.replaceChildren(h('header', {}, h('span', { class: 'brand' }, 'AliasBox'), nav,
     h('span', { class: 'mut' }, me.username + ' · ' + me.role),
     h('button', { class: 'sec', on: { click: async () => { try { await api('POST', '/auth/logout'); } catch (_) {} me = null; render(); } } }, 'Sign out')), main);
-  const v = { dashboard, clients, logs: logSearch, bounces: bouncesView, activity: activityView, audit: () => auditView('audit'), queue, health: healthView, users, sources, alerts: alertsView, trusted: trustedView, certs: certsView, keys, account: m => passwordView(false, m) }[view];
+  const v = { dashboard, clients, logs: logSearch, bounces: bouncesView, activity: activityView, audit: () => auditView('audit'), queue, health: healthView, users, sources, alerts: alertsView, trusted: trustedView, certs: certsView, keys, account: async m => { passwordView(false, m); const c = h('div'); m.append(c); await twofaCard(c, null); } }[view];
   try { await v(main); } catch (e) { main.replaceChildren(h('div', { class: 'msg err' }, e.message)); }
 }
 
@@ -58,10 +60,66 @@ function loginView() {
   const u = h('input', { autocomplete: 'username', required: true }), p = h('input', { type: 'password', autocomplete: 'current-password', required: true });
   const f = h('form', { class: 'card login', on: { submit: guard(box, async ev => {
     ev.preventDefault();
-    await api('POST', '/auth/login', { username: u.value, password: p.value });
+    const r = await api('POST', '/auth/login', { username: u.value, password: p.value });
+    if (r.mfa_required) return codeStep(r.mfa_token);
     me = null; view = 'dashboard'; render();
   }) } }, h('h2', {}, 'AliasBox'), box, h('label', {}, 'Username', u), h('p'), h('label', {}, 'Password', p), h('p'), h('button', {}, 'Sign in'));
   $app.replaceChildren(f); u.focus();
+}
+
+// second step of the sign-in: the 6-digit code from the authenticator app, or a recovery code
+function codeStep(token) {
+  const box = h('div'), c = h('input', { autocomplete: 'one-time-code', inputmode: 'text', required: true });
+  const f = h('form', { class: 'card login', on: { submit: guard(box, async ev => {
+    ev.preventDefault();
+    const r = await api('POST', '/auth/login/2fa', { mfa_token: token, code: c.value });
+    me = null; view = 'dashboard'; await render();
+    if (r.recovery_left !== undefined) notice(document.querySelector('main') || box, 'You signed in with a recovery code; ' + r.recovery_left + ' left. Create new ones under Account.', true);
+  }) } }, h('h2', {}, 'Two-factor code'), box, h('p', { class: 'mut' }, 'Enter the 6-digit code from your authenticator app, or one of your recovery codes.'),
+  h('label', {}, 'Code', c), h('p'), h('button', {}, 'Verify'), h('p'), h('button', { type: 'button', class: 'sec', on: { click: () => loginView() } }, 'Back'));
+  $app.replaceChildren(f); c.focus();
+}
+
+// a role that must use two-factor sign-in has to set it up before anything else
+async function twofaForced() {
+  const box = h('div'), card = h('div', { class: 'card login' });
+  $app.replaceChildren(h('header', {}, h('span', { class: 'brand' }, 'AliasBox'), h('span', { class: 'mut' }, me.username + ' · ' + me.role),
+    h('button', { class: 'sec', on: { click: async () => { try { await api('POST', '/auth/logout'); } catch (_) {} me = null; render(); } } }, 'Sign out')),
+    h('main', {}, h('div', { class: 'msg warn' }, 'Your role must use two-factor sign-in. Set it up now to continue.'), card));
+  await twofaCard(card, () => { me = null; render(); });
+}
+
+// own two-factor settings: set up, recovery codes, turn off (not for roles that require it)
+async function twofaCard(box, done) {
+  const msg = h('div'), body = h('div');
+  box.append(h('div', { class: 'card' }, h('h3', {}, 'Two-factor sign-in'), msg, body));
+  const codesBox = codes => secretBox('Recovery codes (each works once, keep them somewhere safe)', codes.map((c, i) => [String(i + 1), c]));
+  async function draw() {
+    const st = await api('GET', '/me/2fa');
+    if (st.enabled) {
+      const pw = h('input', { type: 'password', autocomplete: 'current-password' }), code = h('input', { autocomplete: 'one-time-code' });
+      body.replaceChildren(h('p', {}, h('span', { class: 'tag ok' }, 'on'), ' ' + st.recovery_left + ' recovery codes left'),
+        h('div', { class: 'row' }, h('label', {}, 'Password', pw), h('label', {}, 'Current code', code),
+          h('button', { class: 'sec', on: { click: guard(msg, async () => { const r = await api('POST', '/me/2fa/recovery-codes', { password: pw.value, code: code.value }); body.replaceChildren(codesBox(r.recovery_codes), h('button', { on: { click: () => draw() } }, 'Done')); }) } }, 'New recovery codes'),
+          !st.required && h('button', { class: 'danger', on: { click: guard(msg, async () => { await api('POST', '/me/2fa/disable', { password: pw.value, code: code.value }); await draw(); }) } }, 'Turn off')),
+        st.required && h('p', { class: 'mut' }, 'Your role must use two-factor sign-in, so it cannot be turned off. If you lose your device, a superadmin can reset it.'));
+    } else {
+      body.replaceChildren(h('p', {}, h('span', { class: 'tag warn' }, 'off'), ' Protect your sign-in with a code from an authenticator app.'),
+        h('button', { on: { click: guard(msg, async () => {
+          const s = await api('POST', '/me/2fa/setup');
+          const code = h('input', { autocomplete: 'one-time-code', placeholder: '6-digit code' });
+          body.replaceChildren(h('p', {}, '1. In your authenticator app (Google Authenticator, Microsoft Authenticator, Aegis, 1Password, …) add an account with "enter a setup key" and type this key:'),
+            h('p', { class: 'mono secretkey' }, s.secret), h('p', { class: 'mut' }, 'Or open this link on the phone that has the app: ', h('a', { href: s.uri }, 'otpauth link')),
+            h('p', {}, '2. Enter the 6-digit code the app shows now:'),
+            h('div', { class: 'row' }, h('label', {}, 'Code', code), h('button', { on: { click: guard(msg, async () => {
+              const r = await api('POST', '/me/2fa/enable', { code: code.value });
+              body.replaceChildren(h('div', { class: 'msg ok' }, 'Two-factor sign-in is on.'), codesBox(r.recovery_codes),
+                h('button', { on: { click: () => (done ? done() : draw()) } }, done ? 'I saved them: continue' : 'Done'));
+            }) } }, 'Turn on')));
+        }) } }, 'Set up two-factor sign-in'));
+    }
+  }
+  await draw();
 }
 
 function passwordView(forced, main) {
@@ -318,10 +376,11 @@ async function users(main) {
   const u = h('input'), pw = h('input', { type: 'password', autocomplete: 'new-password' }), role = h('select', {}, ['admin', 'auditor', 'superadmin'].map(r => h('option', {}, r)));
   async function load() {
     const d = await api('GET', '/users');
-    card.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['User', 'Role', 'Alert e-mail', 'Last login', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, d.items.map(x => h('tr', {},
+    card.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['User', 'Role', 'Alert e-mail', '2FA', 'Last login', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, d.items.map(x => h('tr', {},
       h('td', {}, x.username), h('td', {}, h('select', { on: { change: guard(box, async ev => { await api('PATCH', '/users/' + x.id, { role: ev.target.value }); await load(); }) } },
         ['admin', 'auditor', 'superadmin'].map(r => h('option', { selected: r === x.role }, r)))),
       h('td', {}, x.email || h('span', { class: 'mut' }, '-'), ' ', h('button', { class: 'sec', on: { click: guard(box, async () => { const v = prompt('E-mail address for alerts to ' + x.username + ' (empty removes it)', x.email || ''); if (v !== null) { await api('PATCH', '/users/' + x.id, { email: v }); await load(); } }) } }, 'Set')),
+      h('td', {}, h('span', { class: 'tag ' + (x.totp ? 'ok' : 'mut') }, x.totp ? 'on' : 'off'), x.totp && [' ', h('button', { class: 'sec', on: { click: guard(box, async () => { if (confirm('Remove two-factor sign-in for ' + x.username + '? Their sessions end.')) { await api('POST', '/users/' + x.id + '/2fa/reset'); notice(box, 'Two-factor removed for ' + x.username, true); await load(); } }) } }, 'Reset')]),
       h('td', {}, fmtS(x.last_login)),
       h('td', {}, h('span', { class: 'tag ' + (x.disabled ? 'bad' : 'ok') }, x.disabled ? 'disabled' : 'active')),
       h('td', { class: 'acts' }, h('button', { class: 'sec', on: { click: guard(box, async () => { await api('PATCH', '/users/' + x.id, { disabled: !x.disabled }); await load(); }) } }, x.disabled ? 'Enable' : 'Disable'),

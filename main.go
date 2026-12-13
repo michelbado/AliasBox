@@ -41,6 +41,7 @@ type App struct {
 	lg           *loginLimiter
 	alertOnce    sync.Once
 	alertEng     *alertEngine // alert watcher state (alerts.go)
+	mfa          mfaStore     // sign-ins waiting for the second factor
 	keyMu        sync.Mutex
 	keyUses      map[int64]*keyUse // per API key change counters (keylimit.go)
 }
@@ -88,6 +89,19 @@ func main() {
 		a.act.Close()
 		db.Close()
 		return
+	case "reset-2fa": // aliasbox reset-2fa <username>   (local recovery when the authenticator and the recovery codes are lost, audited)
+		if len(os.Args) < 3 {
+			log.Fatal("usage: aliasbox reset-2fa <username>")
+		}
+		if err := a.clear2FA(0, os.Args[2]); err != nil {
+			log.Fatalf("%v", err)
+		}
+		au.LogSync(Event{Kind: "admin", Actor: "local-cli", IP: "-", Action: "user.2fa_reset_cli", Object: os.Args[2]})
+		fmt.Printf("two-factor sign-in removed for %s; roles that require it set it up again at the next login\n", os.Args[2])
+		au.Close()
+		a.act.Close()
+		db.Close()
+		return
 	case "serve":
 		if err := cfg.checkGuards(); err != nil {
 			log.Fatalf("configuration: %v", err)
@@ -98,7 +112,7 @@ func main() {
 		}
 		log.Printf("web interface: %s on %s", mode, cfg.HTTPAddr)
 	default:
-		log.Fatalf("unknown command %q (serve | reset-password <user> | version)", cmd)
+		log.Fatalf("unknown command %q (serve | reset-password <user> | reset-2fa <user> | version)", cmd)
 	}
 
 	if len(cfg.Domains) == 0 {

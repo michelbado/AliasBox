@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Browser regression test of the admin UI (Playwright + Chromium) against AliasBox + a private Postfix.
    python3 tools/pftest/ui.py [screenshot_dir]      (run as root; see tools/pftest/instance.sh)"""
-import json, os, shutil, signal, smtplib, subprocess, sys, time, urllib.request, http.cookiejar
+import base64, hashlib, hmac, struct, json, os, shutil, signal, smtplib, subprocess, sys, time, urllib.request, http.cookiejar
 from playwright.sync_api import sync_playwright
 
 ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -9,6 +9,13 @@ P = "/var/tmp/aliasbox-ui"; SMTP, RELAY, HTTP = 2527, 2628, 8081
 SHOTS = sys.argv[1] if len(sys.argv) > 1 else None
 PW = "a-Very-Long-Passw0rd!"; procs, fails = [], []
 GMAIL, HOTMAIL = "jane.doe@gmail.com", "jane.doe@hotmail.com"   # generic sample destinations
+
+
+def totp(secret_b32, step_offset=0):
+    key = base64.b32decode(secret_b32.upper() + "=" * (-len(secret_b32) % 8))
+    d = hmac.new(key, struct.pack(">Q", int(time.time()) // 30 + step_offset), hashlib.sha1).digest()
+    o = d[-1] & 15
+    return "%06d" % ((struct.unpack(">I", d[o:o + 4])[0] & 0x7fffffff) % 1000000)
 
 
 def check(n, c, x=""):
@@ -21,7 +28,7 @@ def sh(*a, **k):
     return subprocess.run(a, capture_output=True, text=True, **k)
 
 
-env = dict(os.environ, ALIASBOX_DOMAINS="clients.example.test", ALIASBOX_HOSTNAME="mx.test.local", ALIASBOX_ENVELOPE_FROM="bounce@example.test",
+env = dict(os.environ, ALIASBOX_2FA_REQUIRED_ROLES="none", ALIASBOX_DOMAINS="clients.example.test", ALIASBOX_HOSTNAME="mx.test.local", ALIASBOX_ENVELOPE_FROM="bounce@example.test",
            ALIASBOX_RELAY_HOST=f"127.0.0.1:{RELAY}", ALIASBOX_RELAY_TLS="none", ALIASBOX_MAIL_LOG=f"{P}/log/mail.log", ALIASBOX_DATA=f"{P}/ab/data",
            ALIASBOX_LOG_DIR=f"{P}/ab/log", ALIASBOX_COOKIE_SECURE="false", ALIASBOX_POSTFIX_CONFIG_DIR=f"{P}/etc", ALIASBOX_HTTP_ADDR=f"127.0.0.1:{HTTP}",
            ALIASBOX_SMTP_CHECK=f"127.0.0.1:{SMTP}", ALIASBOX_MAP_ADDR="127.0.0.1:9011", ALIASBOX_POLICY_ADDR="127.0.0.1:9012")
@@ -209,6 +216,33 @@ try:
         pg.click("button:has-text('Create')")
         pg.wait_for_selector("td:has-text('platform-key')")
         check("a key created with an address list and a limit shows both", "203.0.113.5" in pg.inner_text("main") and "0 / 10000" in pg.inner_text("main"), pg.inner_text("main")[:400])
+        # two-factor sign-in: set up from the Account page, then sign in with password + code
+        pg.click("nav >> text=Account")
+        pg.wait_for_selector("button:has-text('Set up two-factor sign-in')")
+        pg.click("button:has-text('Set up two-factor sign-in')")
+        pg.wait_for_selector(".secretkey")
+        sec = pg.inner_text(".secretkey").strip()
+        pg.fill("input[placeholder='6-digit code']", totp(sec))
+        pg.click("button:has-text('Turn on')")
+        pg.wait_for_selector("text=Two-factor sign-in is on.")
+        check("setup shows 10 recovery codes once", pg.locator(".secret .mono").count() == 10, pg.locator(".secret .mono").count())
+        shot("6-2fa-recovery")
+        pg.click("button:has-text('Done')")
+        pg.click("button:has-text('Sign out')")
+        pg.wait_for_selector("button:has-text('Sign in')")
+        pg.fill("input >> nth=0", "admin")
+        pg.fill("input[type=password]", PW)
+        pg.click("button:has-text('Sign in')")
+        pg.wait_for_selector("h2:has-text('Two-factor code')")
+        check("password alone shows the code step, not the dashboard", pg.locator("nav").count() == 0)
+        pg.fill("input >> nth=0", "000000")
+        pg.click("button:has-text('Verify')")
+        pg.wait_for_selector("text=invalid code")
+        errors[:] = [e for e in errors if "401" not in e]   # the browser logs the expected 401 of the wrong code
+        pg.fill("input >> nth=0", totp(sec, 1))
+        pg.click("button:has-text('Verify')")
+        pg.wait_for_selector("nav")
+        check("a wrong code is refused and the right code signs in", pg.locator("nav >> text=Account").count() == 1)
         b.close()
     csp = [e for e in errors if "Content Security Policy" in e or "Refused" in e]
     check("no CSP violations in the browser console", not csp, csp[:3])

@@ -41,6 +41,8 @@ type Principal struct {
 	IP     string
 	Must   bool
 
+	TOTP     bool  // two-factor sign-in is set up for this user
+	Need2FA  bool  // a role that must use two-factor sign-in has not set it up yet: only the setup endpoints work
 	KeyID    int64 // API keys only
 	KeyLimit int   // changes per hour allowed for the key (0 = no limit)
 }
@@ -116,6 +118,10 @@ func (a *App) route(perm string, h handler) http.HandlerFunc {
 				writeJSON(w, 403, map[string]string{"error": "password change required"})
 				return
 			}
+			if p.Need2FA && !allowedBefore2FA(r.URL.Path) {
+				writeJSON(w, 403, map[string]any{"error": "two-factor setup required", "need_2fa": true})
+				return
+			}
 			if perm != "" && !p.can(perm) {
 				a.audit.Log(Event{Kind: "admin", Actor: p.actor(), IP: p.IP, Action: "auth.denied", Object: r.Method + " " + r.URL.Path, Detail: map[string]any{"need": perm}})
 				writeJSON(w, 403, map[string]string{"error": "forbidden"})
@@ -177,13 +183,15 @@ func (a *App) authenticate(r *http.Request) (*Principal, error) {
 		return nil, http.ErrNoCookie
 	}
 	p := &Principal{Kind: "user", IP: ip}
-	var must int
-	err = a.db.r.QueryRow(`SELECT u.id,u.username,u.role,u.must_change FROM sessions s JOIN users u ON u.id=s.user_id
-		WHERE s.token_hash=? AND s.expires_at>? AND u.disabled=0`, sha256hex(c.Value), time.Now().Unix()).Scan(&p.UserID, &p.Name, &p.Role, &must)
+	var must, totp int
+	err = a.db.r.QueryRow(`SELECT u.id,u.username,u.role,u.must_change,u.totp_enabled FROM sessions s JOIN users u ON u.id=s.user_id
+		WHERE s.token_hash=? AND s.expires_at>? AND u.disabled=0`, sha256hex(c.Value), time.Now().Unix()).Scan(&p.UserID, &p.Name, &p.Role, &must, &totp)
 	if err != nil {
 		return nil, err
 	}
 	p.Must = must == 1
+	p.TOTP = totp == 1
+	p.Need2FA = a.cfg.requires2FA(p.Role) && !p.TOTP
 	return p, nil
 }
 
