@@ -322,16 +322,24 @@ async function auditView(kind) {
   const lab = (t, el) => h('label', {}, t, el);
   const verify = can('audit:verify') && h('button', { class: 'sec', on: { click: guard(box, async () => {
     const r = await api('GET', '/audit/verify'); notice(box, r.message + ' (' + r.rows + ' rows)', r.ok); }) } }, 'Verify integrity');
+  // mail logs are sealed hourly in this audit log; this re-hashes the files and compares
+  const verifyLogs = can('audit:verify') && h('button', { class: 'sec', on: { click: guard(box, async () => {
+    const d = prompt('Check log files sealed in the last how many days? (0 = all, can take long)', '7'); if (d === null) return;
+    notice(box, 'Checking the log files…', true);
+    const r = await api('GET', '/logs/verify?days=' + encodeURIComponent(d));
+    notice(box, r.message + (r.expired ? ' · ' + r.expired + ' removed by retention (normal)' : '') + (r.unsealed ? ' · ' + r.unsealed + ' closed files not sealed yet' : ''), r.ok);
+    if (!r.ok) box.append(h('table', {}, h('tbody', {}, r.problems.map(p => h('tr', {}, h('td', {}, h('span', { class: 'tag bad' }, p.status)), h('td', { class: 'mono' }, p.name), h('td', { class: 'mut' }, p.detail))))));
+  }) } }, 'Verify mail logs');
   const main = $app.querySelector('main');
   main.replaceChildren(box, h('div', { class: 'card' }, h('h2', {}, 'Administrative audit log'),
-    h('div', { class: 'row' }, lab('Actor', f.actor), lab('Action', f.action), lab('Object', f.object), lab('Contains', f.q), h('button', { on: { click: guard(box, () => load(true)) } }, 'Search'), verify)),
+    h('div', { class: 'row' }, lab('Actor', f.actor), lab('Action', f.action), lab('Object', f.object), lab('Contains', f.q), h('button', { on: { click: guard(box, () => load(true)) } }, 'Search'), verify, verifyLogs)),
     h('div', { class: 'card' }, h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'IP', 'Actor', 'Action', 'Object', 'Detail'].map(x => h('th', {}, x)))), body), h('p'), more));
   await load(true);
 }
 
 // ---------- health ----------
 const HEALTH_NAMES = { api: 'AliasBox API', database: 'Database', socketmap: 'Alias lookup (Postfix socketmap)', policy: 'Sender policy (Postfix policy)', postfix_smtp: 'Postfix SMTP port', postfix_smtps: 'Postfix SMTP port (SSL on connect)',
-  postfix_queue: 'Postfix queue', web_tls: 'Web UI / API encryption', web_cert: 'Certificate: web UI / API', smtp_cert: 'Certificate: inbound SMTP', relay: 'Relay delivery (last hour)', disk_data: 'Disk free: data directory', disk_log: 'Disk free: log directory', logs: 'Logs', process: 'AliasBox process' };
+  postfix_queue: 'Postfix queue', web_tls: 'Web UI / API encryption', web_cert: 'Certificate: web UI / API', smtp_cert: 'Certificate: inbound SMTP', relay: 'Relay delivery (last hour)', disk_data: 'Disk free: data directory', disk_log: 'Disk free: log directory', logs: 'Logs', log_seal: 'Log tamper evidence', process: 'AliasBox process' };
 async function healthView(main) {
   const box = h('div'), body = h('tbody'), head = h('p'), when = h('p', { class: 'mut' });
   const tag = s => h('span', { class: 'tag ' + (s === 'ok' ? 'ok' : s === 'warn' ? 'warn' : 'bad') }, s === 'ok' ? 'OK' : s === 'warn' ? 'WARNING' : 'CRITICAL');

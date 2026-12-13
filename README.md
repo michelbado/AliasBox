@@ -48,6 +48,10 @@ Speed (4 cores, synthetic Postfix log of ~1 GB/day ≈ 1.3 M mails/day ≈ 54 k 
 
 The **Alerts** page (admin; auditor read-only) switches alert kinds on or off and decides **who receives which kind**: users with an address, free e-mail addresses or webhook URLs, each with their own list of kinds. Alerts fire after two bad checks in a row (30 s apart), repeat as reminders (default 6 h) and announce recovery; state survives restarts; failed deliveries are retried for an hour; history is kept 30 days. E-mail goes out through this server's Postfix and relay, so it may not arrive when those are what is broken: add a webhook recipient for what you cannot miss. Webhooks need https and a public address (`ALIASBOX_ALERT_ALLOW_PRIVATE_WEBHOOKS=true` for labs). API: `/api/v1/alerts/*`.
 
+## Tamper evidence for the mail logs
+
+Hourly seals (SHA-256 of each log file's content so far) are written into the hash-chained audit log for the activity, access and Postfix mail logs; **Verify mail logs** (Audit log page, `GET /api/v1/logs/verify`, `aliasbox verify-logs [days]`) reports files that were modified, truncated or deleted since. Seals follow the content, not the name, so rotation and compression are fine. A daily self-check feeds the health page and an alert. See the guide for the limits.
+
 ## Abuse limits per source
 
 Optional per *Source*: recipients per minute / per hour. Default and recommended for trusted platforms: mode **none** = never counted, never limited. `alert` only alerts; `enforce` answers over-limit recipients with a temporary `450` (nothing lost, the sender retries). Plus an alert for floods of connections from unauthorized addresses. Settings: Sources page or `limit_mode` / `limit_per_minute` / `limit_per_hour` on `POST/PATCH /sources`.

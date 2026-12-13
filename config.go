@@ -47,6 +47,7 @@ type Config struct {
 	AllowRemoteHooks bool
 	// Alert webhooks may point at private/local addresses and use plain http (labs, an internal chat server). Default: https and public addresses only.
 	AlertAllowPrivate bool
+	LogVerifyDays     int      // the daily self-check re-verifies seals made in the last N days (0 = off)
 	Require2FA        []string // roles that must use two-factor sign-in (default superadmin and admin)
 	HTTPCert          string
 	HTTPKey           string
@@ -113,6 +114,7 @@ func loadConfig() (*Config, error) {
 		TrustedProxies:    env("TRUSTED_PROXIES", "127.0.0.1,::1"),
 		AllowRemoteHooks:  envBool("ALLOW_REMOTE_HOOKS", false),
 		AlertAllowPrivate: envBool("ALERT_ALLOW_PRIVATE_WEBHOOKS", false),
+		LogVerifyDays:     envInt("LOG_VERIFY_DAYS", 2),
 		HTTPCert:          env("HTTP_CERT", ""),
 		HTTPKey:           env("HTTP_KEY", ""),
 	}

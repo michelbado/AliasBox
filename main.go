@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -42,6 +43,7 @@ type App struct {
 	alertOnce    sync.Once
 	alertEng     *alertEngine // alert watcher state (alerts.go)
 	abuse        abuseStore   // per-source rate counters (abuse.go)
+	logSeal      logSealer    // tamper evidence for the mail logs (logseal.go)
 	mfa          mfaStore     // sign-ins waiting for the second factor
 	keyMu        sync.Mutex
 	keyUses      map[int64]*keyUse // per API key change counters (keylimit.go)
@@ -90,6 +92,27 @@ func main() {
 		a.act.Close()
 		db.Close()
 		return
+	case "verify-logs": // aliasbox verify-logs [days]   re-hash sealed logs against the audit log (0 or no argument = everything); exit 1 on a mismatch
+		days := 0
+		if len(os.Args) > 2 {
+			fmt.Sscan(os.Args[2], &days)
+		}
+		rep, err := a.verifyLogs(context.Background(), days)
+		if err != nil {
+			log.Fatalf("verify-logs: %v", err)
+		}
+		fmt.Println(rep.Message)
+		for _, p := range rep.Problems {
+			fmt.Printf("  %-9s %s: %s\n", strings.ToUpper(p.Status), p.Name, p.Detail)
+		}
+		fmt.Printf("checked %d, intact %d, expired by retention %d, %d MB read\n", rep.Checked, rep.Intact, rep.Expired, rep.Bytes>>20)
+		au.Close()
+		a.act.Close()
+		db.Close()
+		if !rep.OK {
+			os.Exit(1)
+		}
+		return
 	case "reset-2fa": // aliasbox reset-2fa <username>   (local recovery when the authenticator and the recovery codes are lost, audited)
 		if len(os.Args) < 3 {
 			log.Fatal("usage: aliasbox reset-2fa <username>")
@@ -113,7 +136,7 @@ func main() {
 		}
 		log.Printf("web interface: %s on %s", mode, cfg.HTTPAddr)
 	default:
-		log.Fatalf("unknown command %q (serve | reset-password <user> | reset-2fa <user> | version)", cmd)
+		log.Fatalf("unknown command %q (serve | reset-password <user> | reset-2fa <user> | verify-logs [days] | version)", cmd)
 	}
 
 	if len(cfg.Domains) == 0 {
@@ -141,6 +164,7 @@ func main() {
 	go a.servePolicy(polLn)
 	go a.tailMailLog(ctx)
 	go a.alertLoop(ctx)
+	go a.logSealLoop(ctx)
 	go func() { // housekeeping: compress/expire activity logs, drop expired sessions
 		for {
 			maintainActLogs(cfg.LogDir, cfg.RetainDays, cfg.CompressAfter)

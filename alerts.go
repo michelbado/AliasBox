@@ -43,6 +43,7 @@ var alertKinds = []alertKind{
 	{"disk", "Disk space is low", "The data disk or the log disk is running out of space.", true},
 	{"certificate", "A certificate is about to expire", "The web or the inbound SMTP certificate expires soon.", true},
 	{"logs", "Mail logs cannot be written", "Activity or access log files cannot be written (full disk, permissions).", true},
+	{"log_integrity", "Mail log integrity problem", "A mail log file no longer matches its hourly seal (changed, shortened or deleted), or sealing has stopped.", true},
 	{"login_spike", "Many failed logins", "More failed logins in 10 minutes than the limit set below (someone is guessing passwords).", true},
 	{"source_rate", "A sending platform exceeds its limit", "A source with abuse limits switched on sent more recipients per minute or per hour than allowed (alert-only sources are never held back; enforcing ones are deferred).", true},
 	{"unauthorized_flood", "Many mail attempts from unauthorized addresses", "More connection attempts from addresses that are not allowed senders than the limit set below.", true},
@@ -83,6 +84,8 @@ func alertKindOf(component string) string {
 		return "certificate"
 	case "logs":
 		return "logs"
+	case "log_seal":
+		return "log_integrity"
 	}
 	return "other_warning"
 }
