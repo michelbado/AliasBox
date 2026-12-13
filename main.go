@@ -93,7 +93,7 @@ func main() {
 		if len(os.Args) < 3 {
 			log.Fatal("usage: aliasbox reset-2fa <username>")
 		}
-		if err := a.clear2FA(0, os.Args[2]); err != nil {
+		if err := a.clear2FA(0, os.Args[2], true); err != nil {
 			log.Fatalf("%v", err)
 		}
 		au.LogSync(Event{Kind: "admin", Actor: "local-cli", IP: "-", Action: "user.2fa_reset_cli", Object: os.Args[2]})

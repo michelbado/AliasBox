@@ -222,6 +222,35 @@ func (l *loginLimiter) blocked(key string) bool {
 	l.m[key] = v
 	return len(v) >= 8
 }
+
+// reserve books an attempt before it is checked (check and booking under one lock, so parallel guesses cannot all slip
+// through); the caller refunds it when the attempt turns out to be right.
+func (l *loginLimiter) reserve(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	cut := time.Now().Add(-15 * time.Minute)
+	v := l.m[key][:0]
+	for _, t := range l.m[key] {
+		if t.After(cut) {
+			v = append(v, t)
+		}
+	}
+	if len(v) >= 8 {
+		l.m[key] = v
+		return false
+	}
+	l.m[key] = append(v, time.Now())
+	return true
+}
+
+func (l *loginLimiter) refund(key string) {
+	l.mu.Lock()
+	if n := len(l.m[key]); n > 0 {
+		l.m[key] = l.m[key][:n-1]
+	}
+	l.mu.Unlock()
+}
+
 func (l *loginLimiter) fail(key string) {
 	l.mu.Lock()
 	l.m[key] = append(l.m[key], time.Now())

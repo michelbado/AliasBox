@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -259,10 +260,10 @@ func TestTwoFactorResetAndRecoveryCodes(t *testing.T) {
 	}
 	// the local command path
 	f.enroll()
-	if err := a.clear2FA(0, "jane.doe"); err != nil {
+	if err := a.clear2FA(0, "jane.doe", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.clear2FA(0, "nobody"); err == nil {
+	if err := a.clear2FA(0, "nobody", true); err == nil {
 		t.Fatal("unknown user must be an error")
 	}
 }
@@ -281,5 +282,71 @@ func TestTwoFactorConfigRoles(t *testing.T) {
 	t.Setenv("ALIASBOX_2FA_REQUIRED_ROLES", "admin,integration")
 	if _, err = loadConfig(); err == nil {
 		t.Fatal("a key-only role must be refused")
+	}
+}
+
+// Parallel guesses with one token cannot exceed the five tries: attempts are booked before they are checked.
+func TestTwoFactorParallelGuessesAreLimited(t *testing.T) {
+	a := newTestApp(t)
+	a.addUser(t, "jane.doe", "auditor", "Passw0rd-long-enough")
+	f := &twoFA{t: t, a: a, user: "jane.doe", pw: "Passw0rd-long-enough"}
+	f.enroll()
+	_, o := f.password()
+	tok := o["mfa_token"].(string)
+	const n = 60
+	res := make(chan string, n)
+	for i := 0; i < n; i++ {
+		go func(i int) {
+			c := a.newHTTP(t)
+			_, out := c.do("POST", "/api/v1/auth/login/2fa", map[string]string{"mfa_token": tok, "code": fmt.Sprintf("%06d", 100000+i)})
+			e, _ := out["error"].(string)
+			res <- e
+		}(i)
+	}
+	checked := 0
+	for i := 0; i < n; i++ {
+		if <-res == "invalid code" {
+			checked++
+		}
+	}
+	if checked > 5 {
+		t.Fatalf("%d codes were checked with one token, at most 5 may be", checked)
+	}
+	// and the per-user limit holds when new tokens are minted for more guesses
+	for i := 0; i < 10; i++ {
+		_, o := f.password()
+		a.newHTTP(t).do("POST", "/api/v1/auth/login/2fa", map[string]string{"mfa_token": o["mfa_token"].(string), "code": "222222"})
+	}
+	a.lg.mu.Lock()
+	k := len(a.lg.m["mfa|jane.doe"])
+	a.lg.mu.Unlock()
+	if k > 8 {
+		t.Fatalf("per-user attempts booked: %d (limit 8)", k)
+	}
+	_, o = f.password()
+	if code, _ := a.newHTTP(t).do("POST", "/api/v1/auth/login/2fa", map[string]string{"mfa_token": o["mfa_token"].(string), "code": f.code(1)}); code != 429 {
+		t.Fatalf("a blocked user cannot sign in even with the right code: %d", code)
+	}
+}
+
+// Turning on two-factor or replacing recovery codes ends the user's other sessions.
+func TestTwoFactorEndsOtherSessions(t *testing.T) {
+	a := newTestApp(t)
+	a.addUser(t, "jane.doe", "auditor", "Passw0rd-long-enough")
+	old := a.newHTTP(t) // a session that exists before two-factor (could be stolen)
+	old.login("jane.doe", "Passw0rd-long-enough")
+	cur := a.newHTTP(t)
+	cur.login("jane.doe", "Passw0rd-long-enough")
+	_, out := cur.do("POST", "/api/v1/me/2fa/setup", nil)
+	sec, _ := b32.DecodeString(out["secret"].(string))
+	code, _ := cur.do("POST", "/api/v1/me/2fa/enable", map[string]any{"code": totpCode(sec, time.Now().Unix()/30)})
+	if code != 200 {
+		t.Fatalf("enable: %d", code)
+	}
+	if code, _ := old.do("GET", "/api/v1/clients", nil); code != 401 {
+		t.Fatalf("the older session must end when two-factor is turned on: %d", code)
+	}
+	if code, _ := cur.do("GET", "/api/v1/clients", nil); code != 200 {
+		t.Fatalf("the session that turned it on stays: %d", code)
 	}
 }
