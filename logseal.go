@@ -67,6 +67,7 @@ type logSealer struct {
 	lastRun   time.Time
 	lastFiles int
 	anomalies []sealAnomaly
+	told      map[string]time.Time // anomaly already announced (name+reason): once per day
 	verified  *logVerifyReport
 	verifyAt  time.Time
 }
@@ -173,6 +174,14 @@ func (a *App) loadSeals() (map[string]sealEntry, error) {
 }
 
 func (a *App) sealAnomaly(s *logSealer, name, reason string) {
+	if s.told == nil {
+		s.told = map[string]time.Time{}
+	}
+	k := name + "|" + reason
+	if t, ok := s.told[k]; ok && time.Since(t) < 24*time.Hour {
+		return // the health state already says it; one audit row a day is enough
+	}
+	s.told[k] = time.Now()
 	s.anomalies = append(s.anomalies, sealAnomaly{time.Now(), name, reason})
 	if len(s.anomalies) > 50 {
 		s.anomalies = s.anomalies[len(s.anomalies)-50:]
@@ -196,7 +205,9 @@ func (a *App) sealRun(now time.Time) (int, error) {
 	var entries []sealEntry
 	files := a.sealFiles(now)
 	present := map[string]bool{}
+	names := map[string]bool{}
 	for _, f := range files {
+		names[f.name] = true
 		if h, n, err := headOf(f); err == nil && n > 0 {
 			present[h] = true
 		}
@@ -204,6 +215,13 @@ func (a *App) sealRun(now time.Time) (int, error) {
 	for _, f := range files {
 		head, n, err := headOf(f)
 		if err != nil || n == 0 || (f.open && n < sealHeadBytes) { // unreadable, empty, or too young to be told apart
+			if err == nil { // ...but a file that was sealed with more bytes than it has now was cut down
+				for _, old := range s.last {
+					if old.Name == f.name && old.Len > int64(n) {
+						a.sealAnomaly(s, f.name, fmt.Sprintf("shorter than sealed (%d bytes sealed)", old.Len))
+					}
+				}
+			}
 			continue
 		}
 		prev, has := s.last[head]
@@ -213,7 +231,7 @@ func (a *App) sealRun(now time.Time) (int, error) {
 		if !has { // a file with this name was sealed before, but its beginning is gone: someone edited the first lines
 			changed := false
 			for h, old := range s.last {
-				if old.Name == f.name && !old.Final && !present[h] {
+				if old.Name == f.name && !present[h] { // sealed under this name before (open or closed), beginning now different
 					changed = true
 				}
 			}
@@ -283,6 +301,11 @@ func (a *App) sealRun(now time.Time) (int, error) {
 			s.state[head] = st
 		} else {
 			delete(s.state, head)
+		}
+	}
+	for h, old := range s.last { // an open file that was sealed and has vanished (the retention only removes closed ones)
+		if !old.Final && !present[h] && !names[old.Name] {
+			a.sealAnomaly(s, old.Name, "file is gone although it was never closed")
 		}
 	}
 	s.lastRun = now
@@ -399,9 +422,9 @@ func (a *App) verifyLogs(ctx context.Context, days int) (*logVerifyReport, error
 			rep.Unsealed++
 		}
 	}
-	rep.OK = len(rep.Problems) == 0
+	rep.OK = len(rep.Problems) == 0 && !rep.Partial // a check cut short is not a clean result
 	switch {
-	case !rep.OK:
+	case len(rep.Problems) > 0:
 		rep.Message = fmt.Sprintf("%d of %d sealed log files do NOT match their seal", len(rep.Problems), rep.Checked)
 	case rep.Checked == 0:
 		rep.Message = "no log seals recorded yet (the first seal is made within a few minutes of start-up and then every hour)"
@@ -409,7 +432,7 @@ func (a *App) verifyLogs(ctx context.Context, days int) (*logVerifyReport, error
 		rep.Message = fmt.Sprintf("%d sealed log files checked, all intact", rep.Intact)
 	}
 	if rep.Partial {
-		rep.Message += " (time limit reached: not everything was checked)"
+		rep.Message += " (time limit reached: NOT everything was checked)"
 	}
 	return rep, nil
 }
@@ -444,7 +467,7 @@ func (a *App) logSealLoop(ctx context.Context) {
 					a.logSeal.mu.Lock()
 					a.logSeal.verified, a.logSeal.verifyAt = rep, time.Now()
 					a.logSeal.mu.Unlock()
-					if !rep.OK {
+					if len(rep.Problems) > 0 {
 						log.Printf("log seal: VERIFICATION FAILED: %s", rep.Message)
 						a.audit.Log(Event{Kind: "admin", Actor: "system", IP: "-", Action: "logs.verify_failed", Object: "logs", Detail: map[string]any{"problems": rep.Problems}})
 					}
@@ -495,9 +518,14 @@ func (a *App) checkLogSeal() compStatus {
 			notes = append(notes, fmt.Sprintf("%s: %s", an.Name, an.Reason))
 		}
 	}
-	if s.verified != nil && !s.verified.OK && time.Since(s.verifyAt) < 48*time.Hour {
-		st = worse(st, "crit")
-		notes = append(notes, "the last verification found "+s.verified.Message)
+	if v := s.verified; v != nil && !v.OK && time.Since(s.verifyAt) < 48*time.Hour {
+		if len(v.Problems) > 0 {
+			st = worse(st, "crit")
+			notes = append(notes, "the last verification found "+v.Message)
+		} else {
+			st = worse(st, "warn")
+			notes = append(notes, "the last verification could not finish: "+v.Message)
+		}
 	}
 	switch {
 	case s.lastRun.IsZero() && time.Since(startedAt) > 3*time.Hour:

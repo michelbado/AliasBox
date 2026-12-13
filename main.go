@@ -109,8 +109,11 @@ func main() {
 		au.Close()
 		a.act.Close()
 		db.Close()
-		if !rep.OK {
+		if len(rep.Problems) > 0 {
 			os.Exit(1)
+		}
+		if !rep.OK { // not everything could be checked
+			os.Exit(2)
 		}
 		return
 	case "reset-2fa": // aliasbox reset-2fa <username>   (local recovery when the authenticator and the recovery codes are lost, audited)

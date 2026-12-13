@@ -239,3 +239,48 @@ func TestLogVerifyEndpointAndPermissions(t *testing.T) {
 }
 
 func contextBG() context.Context { return context.Background() }
+
+// Cutting down or deleting a sealed open file, and editing the beginning of a closed one, is flagged when sealing too.
+func TestLogSealFlagsTruncatedDeletedAndHeadEditedFiles(t *testing.T) {
+	for name, tc := range map[string]struct {
+		do   func(e *sealEnv)
+		want string
+	}{
+		"truncated to a few bytes": {func(e *sealEnv) { os.WriteFile(e.open, []byte("x\n"), 0o600) }, "shorter than sealed"},
+		"emptied":                  {func(e *sealEnv) { os.WriteFile(e.open, nil, 0o600) }, "shorter than sealed"},
+		"deleted":                  {func(e *sealEnv) { os.Remove(e.open) }, "file is gone"},
+		"closed file, first lines edited": {func(e *sealEnv) {
+			b, _ := os.ReadFile(e.closed)
+			b[5] ^= 1
+			os.WriteFile(e.closed, b, 0o600)
+		}, "content changed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newSealEnv(t)
+			e.a.sealRun(time.Now())
+			tc.do(e)
+			e.a.sealRun(time.Now())
+			if c := e.a.checkLogSeal(); c.Status != "crit" || !strings.Contains(c.Detail, tc.want) {
+				t.Fatalf("health: %+v", c)
+			}
+		})
+	}
+}
+
+// A verification that ran out of time is not a clean result.
+func TestLogVerifyPartialIsNotOK(t *testing.T) {
+	e := newSealEnv(t)
+	e.a.sealRun(time.Now())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rep, err := e.a.verifyLogs(ctx, 0)
+	if err != nil || rep.OK || !rep.Partial || !strings.Contains(rep.Message, "NOT everything") {
+		t.Fatalf("partial: %+v %v", rep, err)
+	}
+	e.a.logSeal.mu.Lock()
+	e.a.logSeal.verified, e.a.logSeal.verifyAt = rep, time.Now()
+	e.a.logSeal.mu.Unlock()
+	if c := e.a.checkLogSeal(); c.Status != "warn" || !strings.Contains(c.Detail, "could not finish") {
+		t.Fatalf("health for an unfinished check: %+v", c)
+	}
+}
