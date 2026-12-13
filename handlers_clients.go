@@ -309,6 +309,7 @@ func (a *App) deleteClient(w http.ResponseWriter, r *http.Request, p *Principal)
 	qres := a.cancelForClient(a.emailsOf(id))
 	// real addresses are erased here (right to erasure); the audit chain keeps only masked traces
 	a.db.w.Exec(`DELETE FROM clients WHERE id=?`, id)
+	a.keyNoteDestChange(p, time.Now()) // delete + recreate with the same masked address is a redirect too
 	a.adm(p, "client.delete", c.Ref, map[string]any{"id": id, "aliases": c.AliasCount, "queue": qres})
 	return map[string]bool{"ok": true}, nil
 }
@@ -380,6 +381,7 @@ func (a *App) patchAlias(w http.ResponseWriter, r *http.Request, p *Principal) (
 				return nil, err
 			}
 			changes["address"] = []string{addr, na}
+			a.keyNoteDestChange(p, time.Now())
 		}
 	}
 	action := "alias.update"
@@ -406,6 +408,7 @@ func (a *App) deleteAlias(w http.ResponseWriter, r *http.Request, p *Principal) 
 	}
 	qres := a.cancelForAlias(addr, a.emailsOf(cid))
 	a.db.w.Exec(`DELETE FROM aliases WHERE id=?`, id)
+	a.keyNoteDestChange(p, time.Now())
 	a.adm(p, "alias.delete", addr, map[string]any{"client": ref, "queue": qres})
 	return map[string]bool{"ok": true}, nil
 }

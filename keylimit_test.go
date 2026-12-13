@@ -165,9 +165,18 @@ func TestAPIKeyDestinationChangesRaiseAlert(t *testing.T) {
 	if a.keyDestChanges(id, time.Now().Add(11*time.Minute), 10) != 0 {
 		t.Fatal("the 10-minute window must expire")
 	}
-	// a rename is not a destination change
-	k.do("PATCH", "/api/v1/clients/"+ids[3], map[string]any{"name": "new name"})
-	if a.keyDestChanges(id, time.Now(), 10) != 3 {
+	// deleting a client or a masked address, or renaming a masked address, also counts (delete + recreate = redirect)
+	_, al := k.do("GET", "/api/v1/clients/"+ids[3]+"/aliases", nil)
+	aid := strconv.FormatInt(int64(al["items"].([]any)[0].(map[string]any)["id"].(float64)), 10)
+	k.do("PATCH", "/api/v1/aliases/"+aid, map[string]any{"address": "renamed-d3"})
+	k.do("DELETE", "/api/v1/aliases/"+aid, nil)
+	k.do("DELETE", "/api/v1/clients/"+ids[3], nil)
+	if a.keyDestChanges(id, time.Now(), 10) != 6 {
+		t.Fatalf("alias rename, alias delete and client delete must count: %d", a.keyDestChanges(id, time.Now(), 10))
+	}
+	// a rename of the client is not a destination change
+	k.do("PATCH", "/api/v1/clients/"+ids[2], map[string]any{"name": "new name"})
+	if a.keyDestChanges(id, time.Now(), 10) != 6 {
 		t.Fatal("only destination changes count")
 	}
 	// the alert reaches the watcher

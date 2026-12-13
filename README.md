@@ -50,7 +50,7 @@ The **Alerts** page (admin; auditor read-only) switches alert kinds on or off an
 
 ## API key limits
 
-Each API key has an optional **allowed-from list** (IPs/CIDRs; other addresses get 401 and an audit row), a **changes-per-hour limit** (default 10,000, 0 = none; bulk calls count one per client; over the limit: `429` with `Retry-After`, nothing changes) and an alert when one key changes the destinations of many existing clients (default more than 50 in 10 minutes). Managed on the API keys page or with `allowed_ips` / `write_per_hour` on `POST/PATCH /apikeys`. A leaked key used from another network is useless, and one used from your own network is slowed and reported.
+Each API key has an optional **allowed-from list** (IPs/CIDRs; other addresses get 401 and an audit row), a **changes-per-hour limit** (default 10,000, 0 = none; bulk calls count one per client; over the limit: `429` with `Retry-After`, nothing changes) and an alert when one key changes destinations or deletes/renames clients and masked addresses in bulk (default more than 50 in 10 minutes). Managed on the API keys page or with `allowed_ips` / `write_per_hour` on `POST/PATCH /apikeys`. A leaked key used from another network is useless, and one used from your own network is slowed and reported.
 
 ## Observability
 

@@ -74,7 +74,8 @@ func (a *App) keyCharge(p *Principal, n int, now time.Time) bool {
 	return true
 }
 
-// keyNoteDestChange records that a key changed the destinations of an existing client.
+// keyNoteDestChange records that a key changed where an existing masked address delivers: new destinations, a deleted
+// client or masked address (it can be recreated pointing elsewhere) or a renamed masked address.
 func (a *App) keyNoteDestChange(p *Principal, now time.Time) {
 	if p.Kind != "key" {
 		return
@@ -163,7 +164,7 @@ func (a *App) keyChangeObs(now time.Time) []alertObs {
 				lvl = "warn"
 			}
 		}
-		out = append(out, alertObs{"key_changes", "key:" + name, lvl, fmt.Sprintf("API key %q changed the destinations of %d existing clients in the last 10 minutes (limit %d)", name, n, max)})
+		out = append(out, alertObs{"key_changes", "key:" + name, lvl, fmt.Sprintf("API key %q changed or removed destinations/masked addresses of %d existing clients in the last 10 minutes (limit %d)", name, n, max)})
 	}
 	return out
 }
