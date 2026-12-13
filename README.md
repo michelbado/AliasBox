@@ -48,6 +48,10 @@ Speed (4 cores, synthetic Postfix log of ~1 GB/day ≈ 1.3 M mails/day ≈ 54 k 
 
 The **Alerts** page (admin; auditor read-only) switches alert kinds on or off and decides **who receives which kind**: users with an address, free e-mail addresses or webhook URLs, each with their own list of kinds. Alerts fire after two bad checks in a row (30 s apart), repeat as reminders (default 6 h) and announce recovery; state survives restarts; failed deliveries are retried for an hour; history is kept 30 days. E-mail goes out through this server's Postfix and relay, so it may not arrive when those are what is broken: add a webhook recipient for what you cannot miss. Webhooks need https and a public address (`ALIASBOX_ALERT_ALLOW_PRIVATE_WEBHOOKS=true` for labs). API: `/api/v1/alerts/*`.
 
+## API key limits
+
+Each API key has an optional **allowed-from list** (IPs/CIDRs; other addresses get 401 and an audit row), a **changes-per-hour limit** (default 10,000, 0 = none; bulk calls count one per client; over the limit: `429` with `Retry-After`, nothing changes) and an alert when one key changes the destinations of many existing clients (default more than 50 in 10 minutes). Managed on the API keys page or with `allowed_ips` / `write_per_hour` on `POST/PATCH /apikeys`. A leaked key used from another network is useless, and one used from your own network is slowed and reported.
+
 ## Observability
 
 - **Access log**: every HTTP request → `LOG_DIR/access-YYYY-MM-DD.jsonl` (time, client IP, signed-in user or API key, method, path, status, duration, bytes). It never contains query strings, headers, cookies or bodies (search terms and addresses travel there). Responses with status 5xx are also written to the service log (journald). Retention and compression follow `ALIASBOX_RETAIN_DAYS` / `ALIASBOX_COMPRESS_AFTER_DAYS`, like the activity logs.

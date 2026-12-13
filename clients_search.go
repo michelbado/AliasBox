@@ -234,6 +234,9 @@ func (a *App) bulkClients(w http.ResponseWriter, r *http.Request, p *Principal) 
 	if len(in.Items) == 0 || len(in.Items) > 5000 {
 		return nil, bad("send between 1 and 5000 items per call")
 	}
+	if err := a.chargeBulk(p, len(in.Items)); err != nil { // an API key pays one change per client
+		return nil, err
+	}
 	type prepared struct {
 		bulkItem
 		emails, aliases []string

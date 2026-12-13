@@ -81,6 +81,10 @@ CREATE TABLE alert_history(
   id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, kind TEXT NOT NULL, component TEXT NOT NULL, state TEXT NOT NULL, level TEXT NOT NULL,
   detail TEXT NOT NULL, recipient TEXT NOT NULL, channel TEXT NOT NULL, result TEXT NOT NULL);
 CREATE INDEX alert_history_ts ON alert_history(ts);
+`, `
+-- v5: limits per API key (B-038): addresses the key may be used from (empty = any), changes per hour (0 = no limit)
+ALTER TABLE api_keys ADD COLUMN allowed_ips TEXT NOT NULL DEFAULT '';
+ALTER TABLE api_keys ADD COLUMN write_per_hour INTEGER NOT NULL DEFAULT 10000;
 `}
 
 func openDB(dir string) (*DB, error) {

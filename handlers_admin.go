@@ -270,7 +270,7 @@ func (a *App) deleteSource(w http.ResponseWriter, r *http.Request, p *Principal)
 // ---------- API keys ----------
 
 func (a *App) listKeys(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {
-	rows, err := a.db.r.Query(`SELECT id,name,role,disabled,created_at,COALESCE(last_used,0) FROM api_keys ORDER BY id`)
+	rows, err := a.db.r.Query(`SELECT id,name,role,disabled,created_at,COALESCE(last_used,0),allowed_ips,write_per_hour FROM api_keys ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -278,16 +278,22 @@ func (a *App) listKeys(w http.ResponseWriter, r *http.Request, p *Principal) (an
 	items := []map[string]any{}
 	for rows.Next() {
 		var id, created, used int64
-		var name, role string
-		var dis int
-		rows.Scan(&id, &name, &role, &dis, &created, &used)
-		items = append(items, map[string]any{"id": id, "name": name, "role": role, "disabled": dis == 1, "created_at": created, "last_used": used})
+		var name, role, ips string
+		var dis, limit int
+		rows.Scan(&id, &name, &role, &dis, &created, &used, &ips, &limit)
+		items = append(items, map[string]any{"id": id, "name": name, "role": role, "disabled": dis == 1, "created_at": created, "last_used": used,
+			"allowed_ips": ips, "write_per_hour": limit, "changes_last_hour": a.keyWritesLastHour(id)})
 	}
 	return map[string]any{"items": items}, nil
 }
 
 func (a *App) createKey(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {
-	var in struct{ Name, Role string }
+	var in struct {
+		Name         string `json:"name"`
+		Role         string `json:"role"`
+		AllowedIPs   string `json:"allowed_ips"`
+		WritePerHour *int   `json:"write_per_hour"`
+	}
 	if err := readJSON(r, &in); err != nil {
 		return nil, err
 	}
@@ -300,15 +306,26 @@ func (a *App) createKey(w http.ResponseWriter, r *http.Request, p *Principal) (a
 	if !validRole(in.Role) {
 		return nil, bad("invalid role")
 	}
+	if err := checkKeyIPs(in.AllowedIPs); err != nil {
+		return nil, err
+	}
+	limit := defaultKeyWritesPerHour
+	if in.WritePerHour != nil {
+		limit = *in.WritePerHour
+	}
+	if limit < 0 || limit > 100000000 {
+		return nil, bad("write_per_hour must be between 0 (no limit) and 100000000")
+	}
+	in.AllowedIPs = strings.TrimSpace(in.AllowedIPs)
 	key := "abk_" + randSecret(40)
-	res, err := a.db.w.Exec(`INSERT INTO api_keys(name,key_hash,role,created_at) VALUES(?,?,?,?)`, in.Name, sha256hex(key), in.Role, time.Now().Unix())
+	res, err := a.db.w.Exec(`INSERT INTO api_keys(name,key_hash,role,created_at,allowed_ips,write_per_hour) VALUES(?,?,?,?,?,?)`, in.Name, sha256hex(key), in.Role, time.Now().Unix(), in.AllowedIPs, limit)
 	if isUnique(err) {
 		return nil, conflict("key name already exists")
 	} else if err != nil {
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
-	a.adm(p, "apikey.create", in.Name, map[string]any{"id": id, "role": in.Role})
+	a.adm(p, "apikey.create", in.Name, map[string]any{"id": id, "role": in.Role, "allowed_ips": in.AllowedIPs, "write_per_hour": limit})
 	return map[string]any{"id": id, "key": key}, nil // shown once
 }
 
@@ -318,17 +335,41 @@ func (a *App) patchKey(w http.ResponseWriter, r *http.Request, p *Principal) (an
 		return nil, err
 	}
 	var in struct {
-		Disabled *bool `json:"disabled"`
+		Disabled     *bool   `json:"disabled"`
+		AllowedIPs   *string `json:"allowed_ips"`
+		WritePerHour *int    `json:"write_per_hour"`
 	}
-	if err := readJSON(r, &in); err != nil || in.Disabled == nil {
-		return nil, bad("disabled is required")
+	if err := readJSON(r, &in); err != nil {
+		return nil, err
+	}
+	if in.Disabled == nil && in.AllowedIPs == nil && in.WritePerHour == nil {
+		return nil, bad("nothing to change")
 	}
 	var name string
 	if err := a.db.w.QueryRow(`SELECT name FROM api_keys WHERE id=?`, id).Scan(&name); err != nil {
 		return nil, notFound("key not found")
 	}
-	a.db.w.Exec(`UPDATE api_keys SET disabled=? WHERE id=?`, *in.Disabled, id)
-	a.adm(p, "apikey.update", name, map[string]any{"disabled": *in.Disabled})
+	changes := map[string]any{}
+	if in.AllowedIPs != nil {
+		if err := checkKeyIPs(*in.AllowedIPs); err != nil {
+			return nil, err
+		}
+		v := strings.TrimSpace(*in.AllowedIPs)
+		a.db.w.Exec(`UPDATE api_keys SET allowed_ips=? WHERE id=?`, v, id)
+		changes["allowed_ips"] = v
+	}
+	if in.WritePerHour != nil {
+		if *in.WritePerHour < 0 || *in.WritePerHour > 100000000 {
+			return nil, bad("write_per_hour must be between 0 (no limit) and 100000000")
+		}
+		a.db.w.Exec(`UPDATE api_keys SET write_per_hour=? WHERE id=?`, *in.WritePerHour, id)
+		changes["write_per_hour"] = *in.WritePerHour
+	}
+	if in.Disabled != nil {
+		a.db.w.Exec(`UPDATE api_keys SET disabled=? WHERE id=?`, *in.Disabled, id)
+		changes["disabled"] = *in.Disabled
+	}
+	a.adm(p, "apikey.update", name, changes)
 	return map[string]bool{"ok": true}, nil
 }
 

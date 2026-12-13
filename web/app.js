@@ -372,7 +372,7 @@ async function alertsView(main) {
       S.active.length ? h('div', {}, h('h4', {}, 'Active now'), h('table', {}, h('tbody', {}, S.active.map(a => h('tr', {}, h('td', {}, lvl(a.level)), h('td', {}, a.title), h('td', { class: 'mono' }, a.component), h('td', { class: 'mut' }, a.detail), h('td', { class: 'mut' }, 'since ' + fmtS(a.since))))))) : h('p', { class: 'mut' }, 'Nothing is alerting right now.'),
       h('h4', {}, 'What is watched'),
       h('table', {}, h('tbody', {}, S.kinds.map(k => h('tr', {}, h('td', {}, h('label', {}, h('input', { type: 'checkbox', checked: k.enabled, disabled: !manage, on: { change: guard(box, async ev => { await api('PUT', '/alerts/settings', { kinds: { [k.id]: ev.target.checked } }); notice(box, (ev.target.checked ? 'Enabled: ' : 'Disabled: ') + k.title, true); }) } }), ' ', k.title)), h('td', { class: 'mut' }, k.description))))),
-      h('div', { class: 'row' }, num('Remind every (hours, 0 = never)', 'reminder_hours', 'while a problem lasts'), num('Queue size limit', 'queue_size_max', 'messages (0 = off)'), num('Failed logins limit', 'login_fail_max', 'in 10 minutes (0 = off)')));
+      h('div', { class: 'row' }, num('Remind every (hours, 0 = never)', 'reminder_hours', 'while a problem lasts'), num('Queue size limit', 'queue_size_max', 'messages (0 = off)'), num('Failed logins limit', 'login_fail_max', 'in 10 minutes (0 = off)'), num('Key destination changes limit', 'key_changes_max', 'existing clients per key in 10 minutes (0 = off)')));
   }
   function drawRcpt() {
     const manage = S.can_manage;
@@ -570,16 +570,24 @@ async function certsView(main) {
 async function keys(main) {
   const box = h('div'), card = h('div', { class: 'card' });
   const n = h('input'), role = h('select', {}, ['integration', 'monitor', 'admin', 'auditor', 'superadmin'].map(r => h('option', {}, r)));
+  const ips = h('input', { placeholder: 'your platform server, e.g. 203.0.113.5 (empty = any address)' }), lim = h('input', { type: 'number', min: 0, value: 10000, class: 'short' });
   async function load() {
     const d = await api('GET', '/apikeys');
-    card.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Role', 'Last used', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, d.items.map(x => h('tr', {},
-      h('td', {}, x.name), h('td', {}, x.role), h('td', {}, fmtS(x.last_used)), h('td', {}, h('span', { class: 'tag ' + (x.disabled ? 'bad' : 'ok') }, x.disabled ? 'disabled' : 'active')),
-      h('td', { class: 'acts' }, h('button', { class: 'sec', on: { click: guard(box, async () => { await api('PATCH', '/apikeys/' + x.id, { disabled: !x.disabled }); await load(); }) } }, x.disabled ? 'Enable' : 'Disable'),
+    card.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Role', 'Allowed from', 'Changes per hour', 'Last used', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, d.items.map(x => h('tr', {},
+      h('td', {}, x.name), h('td', {}, x.role),
+      h('td', { class: 'mono' }, x.allowed_ips || h('span', { class: 'tag warn' }, 'any address')),
+      h('td', {}, (x.write_per_hour ? x.changes_last_hour + ' / ' + x.write_per_hour : 'no limit')),
+      h('td', {}, fmtS(x.last_used)), h('td', {}, h('span', { class: 'tag ' + (x.disabled ? 'bad' : 'ok') }, x.disabled ? 'disabled' : 'active')),
+      h('td', { class: 'acts' },
+        h('button', { class: 'sec', on: { click: guard(box, async () => { const v = prompt('Addresses this key may be used from (IPs or CIDRs, comma separated; empty = any address)', x.allowed_ips); if (v !== null) { await api('PATCH', '/apikeys/' + x.id, { allowed_ips: v }); await load(); } }) } }, 'Allowed IPs'),
+        h('button', { class: 'sec', on: { click: guard(box, async () => { const v = prompt('Changes per hour this key may make (a bulk call counts one per client; 0 = no limit)', x.write_per_hour); if (v !== null) { await api('PATCH', '/apikeys/' + x.id, { write_per_hour: parseInt(v, 10) }); await load(); } }) } }, 'Limit'),
+        h('button', { class: 'sec', on: { click: guard(box, async () => { await api('PATCH', '/apikeys/' + x.id, { disabled: !x.disabled }); await load(); }) } }, x.disabled ? 'Enable' : 'Disable'),
         h('button', { class: 'danger', on: { click: guard(box, async () => { if (confirm('Delete key ' + x.name + '?')) { await api('DELETE', '/apikeys/' + x.id); await load(); } }) } }, 'Delete')))))));
   }
   main.replaceChildren(box, h('div', { class: 'card' }, h('h3', {}, 'API keys (for your platforms to call the REST API: Authorization: Bearer <key>)'),
-    h('div', { class: 'row' }, h('label', {}, 'Name', n), h('label', {}, 'Role', role),
-      h('button', { on: { click: guard(box, async () => { const r = await api('POST', '/apikeys', { name: n.value, role: role.value }); box.replaceChildren(secretBox('API key', [['key', r.key]])); n.value = ''; await load(); }) } }, 'Create'))), card);
+    h('p', { class: 'mut' }, 'A leaked key can create clients and change where a client\'s mail goes. Limit it to the address your platform calls from, and cap how many changes it can make per hour. An alert (see Alerts) fires when one key changes the destinations of many existing clients.'),
+    h('div', { class: 'row' }, h('label', {}, 'Name', n), h('label', {}, 'Role', role), h('label', {}, 'Allowed from (IPs / CIDRs)', ips), h('label', {}, 'Changes per hour (0 = no limit)', lim),
+      h('button', { on: { click: guard(box, async () => { const r = await api('POST', '/apikeys', { name: n.value, role: role.value, allowed_ips: ips.value, write_per_hour: parseInt(lim.value, 10) }); box.replaceChildren(secretBox('API key', [['key', r.key]])); n.value = ips.value = ''; await load(); }) } }, 'Create'))), card);
   await load();
 }
 

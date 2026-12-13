@@ -274,6 +274,7 @@ func (a *App) patchClient(w http.ResponseWriter, r *http.Request, p *Principal) 
 			return nil, err
 		}
 		changes["emails"] = map[string]any{"from": maskAll(old.Emails), "to": maskAll(emails)}
+		a.keyNoteDestChange(p, time.Now())
 	}
 	if in.Disabled != nil && *in.Disabled != old.Disabled {
 		tx.Exec(`UPDATE clients SET disabled=? WHERE id=?`, *in.Disabled, id)

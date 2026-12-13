@@ -40,6 +40,9 @@ type Principal struct {
 	UserID int64
 	IP     string
 	Must   bool
+
+	KeyID    int64 // API keys only
+	KeyLimit int   // changes per hour allowed for the key (0 = no limit)
 }
 
 func (p *Principal) can(perm string) bool { return rolePerms[p.Role][perm] }
@@ -119,11 +122,20 @@ func (a *App) route(perm string, h handler) http.HandlerFunc {
 				return
 			}
 		}
+		if p != nil && p.Kind == "key" && r.Method != "GET" && r.Method != "HEAD" && !a.keyCharge(p, 1, time.Now()) {
+			a.auditUnauth(Event{Kind: "admin", Actor: p.actor(), IP: p.IP, Action: "auth.key_limit", Object: p.Name, Detail: map[string]any{"limit": p.KeyLimit}})
+			w.Header().Set("Retry-After", "60")
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": keyLimitError(p.KeyLimit).Error()})
+			return
+		}
 		out, err := h(w, r, p)
 		if err != nil {
 			code, msg := 500, "internal error"
 			if ae, ok := err.(*apiErr); ok {
 				code, msg = ae.code, ae.msg
+				if code == http.StatusTooManyRequests {
+					w.Header().Set("Retry-After", "60")
+				}
 			} else {
 				log.Printf("api error %s: %v", r.URL.Path, err)
 			}
@@ -143,13 +155,18 @@ func (a *App) authenticate(r *http.Request) (*Principal, error) {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		hash := sha256hex(strings.TrimPrefix(h, "Bearer "))
 		var id int64
-		var name, role string
-		err := a.db.r.QueryRow(`SELECT id,name,role FROM api_keys WHERE key_hash=? AND disabled=0`, hash).Scan(&id, &name, &role)
+		var name, role, allowed string
+		var limit int
+		err := a.db.r.QueryRow(`SELECT id,name,role,allowed_ips,write_per_hour FROM api_keys WHERE key_hash=? AND disabled=0`, hash).Scan(&id, &name, &role, &allowed, &limit)
 		if err != nil {
 			return nil, err
 		}
+		if !keyIPAllowed(allowed, ip) { // answered like a wrong key: the caller learns nothing about the key
+			a.auditUnauth(Event{Kind: "admin", Actor: "key:" + name, IP: ip, Action: "auth.key_ip_refused", Object: name})
+			return nil, http.ErrNoCookie
+		}
 		go a.db.w.Exec(`UPDATE api_keys SET last_used=? WHERE id=?`, time.Now().Unix(), id)
-		return &Principal{Kind: "key", Name: name, Role: role, IP: ip}, nil
+		return &Principal{Kind: "key", Name: name, Role: role, IP: ip, KeyID: id, KeyLimit: limit}, nil
 	}
 	c, err := r.Cookie(sessionCookie)
 	if err != nil {

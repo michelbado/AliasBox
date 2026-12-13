@@ -204,6 +204,11 @@ try:
         pg.click("nav >> text=API keys")
         pg.wait_for_selector("h3:has-text('API keys')")
         check("api keys page renders", True)
+        pg.fill("input >> nth=0", "platform-key")
+        pg.fill("input[placeholder^='your platform']", "203.0.113.5")
+        pg.click("button:has-text('Create')")
+        pg.wait_for_selector("td:has-text('platform-key')")
+        check("a key created with an address list and a limit shows both", "203.0.113.5" in pg.inner_text("main") and "0 / 10000" in pg.inner_text("main"), pg.inner_text("main")[:400])
         b.close()
     csp = [e for e in errors if "Content Security Policy" in e or "Refused" in e]
     check("no CSP violations in the browser console", not csp, csp[:3])
