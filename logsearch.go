@@ -217,6 +217,7 @@ type SearchResult struct {
 	Truncated      bool      `json:"truncated"`
 	SearchedBackTo string    `json:"searched_back_to"` // oldest day fully searched (differs from the requested start when the time limit hit)
 	TookMS         int64     `json:"took_ms"`
+	IndexSkipped   int       `json:"index_skipped"` // closed log files the search index proved free of the term (not scanned)
 }
 
 var (
@@ -351,6 +352,11 @@ func (a *App) searchLogs(ctx context.Context, term string, from, to time.Time, r
 	for i := range all {
 		all[i] = i
 	}
+	// the index can answer for a whole address / IPv4 / queue-id-like term (indexableTerm); anything else is scanned
+	idxTok, useIndex := "", false
+	if a.cfg.LogIndex {
+		idxTok, useIndex = indexableTerm(term)
+	}
 	// pass 1: lines containing the term
 	a.forEachFile(ctx, all, func(i int) {
 		f := files[i]
@@ -359,6 +365,16 @@ func (a *App) searchLogs(ctx context.Context, term string, from, to time.Time, r
 		mu.Unlock()
 		if stop {
 			return
+		}
+		if useIndex && a.indexSaysNo(f.Path, idxTok) {
+			mu.Lock()
+			res.IndexSkipped++
+			done[i] = ctx.Err() == nil
+			mu.Unlock()
+			return
+		}
+		if a.searchHook != nil {
+			a.searchHook(f.Path)
 		}
 		err := a.grepLines(ctx, f.Path, []string{term}, searchMaxLines, func(line string) bool {
 			if !reveal && !tokenContains(line, term) {

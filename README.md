@@ -48,6 +48,10 @@ Speed (4 cores, synthetic Postfix log of ~1 GB/day ≈ 1.3 M mails/day ≈ 54 k 
 
 The **Alerts** page (admin; auditor read-only) switches alert kinds on or off and decides **who receives which kind**: users with an address, free e-mail addresses or webhook URLs, each with their own list of kinds. Alerts fire after two bad checks in a row (30 s apart), repeat as reminders (default 6 h) and announce recovery; state survives restarts; failed deliveries are retried for an hour; history is kept 30 days. E-mail goes out through this server's Postfix and relay, so it may not arrive when those are what is broken: add a webhook recipient for what you cannot miss. Webhooks need https and a public address (`ALIASBOX_ALERT_ALLOW_PRIVATE_WEBHOOKS=true` for labs). API: `/api/v1/alerts/*`.
 
+## Log search index
+
+For every closed log file AliasBox keeps a small Bloom-filter index (keyed hashes, about 1.2% of the log size, safe to delete) of the addresses, IPv4s and queue ids in it, so a search for a whole address/IP/queue id skips the files that cannot contain it; today's files are always scanned and a missing or damaged index only means a slower search with the same result. `ALIASBOX_LOG_INDEX=false` switches it off, `aliasbox reindex [force]` rebuilds it. Measured on 2.4 GB of logs: about 1 s down to a fraction of a second.
+
 ## Tamper evidence for the mail logs
 
 Hourly seals (SHA-256 of each log file's content so far) are written into the hash-chained audit log for the activity, access and Postfix mail logs; **Verify mail logs** (Audit log page, `GET /api/v1/logs/verify`, `aliasbox verify-logs [days]`) reports files that were modified, truncated or deleted since. Seals follow the content, not the name, so rotation and compression are fine. A daily self-check feeds the health page and an alert. See the guide for the limits.

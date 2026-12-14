@@ -254,7 +254,7 @@ async function bouncesView(main) {
     if (client.value.trim()) p.set('client', client.value.trim());
     if (alias.value.trim()) p.set('alias', alias.value.trim());
     const d = await api('GET', '/bounces?' + p);
-    const kids = [h('p', { class: 'mut' }, d.total + ' refused recipient(s) · ' + d.files_searched + ' log file(s) · ' + (d.took_ms / 1000).toFixed(1) + ' s')];
+    const kids = [h('p', { class: 'mut' }, d.total + ' refused recipient(s) · ' + d.files_searched + ' log file(s)' + (d.index_skipped ? ' (' + d.index_skipped + ' skipped by the index)' : '') + ' · ' + (d.took_ms / 1000).toFixed(1) + ' s')];
     if (d.truncated) kids.push(h('div', { class: 'msg err' }, 'Result is partial (too many hits or time limit): narrow the period or filter by client.'));
     if (d.total) {
       const top = (title, list) => h('div', {}, h('b', {}, title), ...list.map(x => h('div', { class: 'mono' }, x.key + '  ×' + x.count)));
@@ -339,7 +339,7 @@ async function auditView(kind) {
 
 // ---------- health ----------
 const HEALTH_NAMES = { api: 'AliasBox API', database: 'Database', socketmap: 'Alias lookup (Postfix socketmap)', policy: 'Sender policy (Postfix policy)', postfix_smtp: 'Postfix SMTP port', postfix_smtps: 'Postfix SMTP port (SSL on connect)',
-  postfix_queue: 'Postfix queue', web_tls: 'Web UI / API encryption', web_cert: 'Certificate: web UI / API', smtp_cert: 'Certificate: inbound SMTP', relay: 'Relay delivery (last hour)', disk_data: 'Disk free: data directory', disk_log: 'Disk free: log directory', logs: 'Logs', log_seal: 'Log tamper evidence', process: 'AliasBox process' };
+  postfix_queue: 'Postfix queue', web_tls: 'Web UI / API encryption', web_cert: 'Certificate: web UI / API', smtp_cert: 'Certificate: inbound SMTP', relay: 'Relay delivery (last hour)', disk_data: 'Disk free: data directory', disk_log: 'Disk free: log directory', logs: 'Logs', log_seal: 'Log tamper evidence', log_index: 'Log search index', process: 'AliasBox process' };
 async function healthView(main) {
   const box = h('div'), body = h('tbody'), head = h('p'), when = h('p', { class: 'mut' });
   const tag = s => h('span', { class: 'tag ' + (s === 'ok' ? 'ok' : s === 'warn' ? 'warn' : 'bad') }, s === 'ok' ? 'OK' : s === 'warn' ? 'WARNING' : 'CRITICAL');

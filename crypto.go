@@ -17,6 +17,7 @@ type Keys struct {
 	fields cipher.AEAD // real e-mail addresses in the DB
 	spool  cipher.AEAD // queued message bodies on disk
 	index  []byte      // HMAC key for blind indexes
+	logidx []byte      // HMAC key for the log search index (logindex.go)
 }
 
 func derive(master []byte, label string) []byte {
@@ -36,6 +37,7 @@ func newKeys(master []byte) *Keys {
 		fields: newGCM(derive(master, "aliasbox/fields/v1")),
 		spool:  newGCM(derive(master, "aliasbox/spool/v1")),
 		index:  derive(master, "aliasbox/index/v1"),
+		logidx: derive(master, "aliasbox/logindex/v1"),
 	}
 }
 

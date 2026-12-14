@@ -52,6 +52,8 @@ type Config struct {
 	SMTPAuthGroup     string   // group given to that file so the Dovecot auth process can read it (default dovecot; best effort)
 	SMTPAuthSocket    string   // Dovecot auth socket as Postfix sees it (relative to the queue directory) - probed by the health check
 	PostfixQueueDir   string   // Postfix queue directory (to find that socket)
+	LogIndex          bool     // keep a token index of closed log files to skip them in searches (B-018)
+	LogIndexMBps      int      // read speed limit while building it (MB/s, 0 = none)
 	LogVerifyDays     int      // the daily self-check re-verifies seals made in the last N days (0 = off)
 	Require2FA        []string // roles that must use two-factor sign-in (default superadmin and admin)
 	HTTPCert          string
@@ -120,6 +122,8 @@ func loadConfig() (*Config, error) {
 		AllowRemoteHooks:  envBool("ALLOW_REMOTE_HOOKS", false),
 		AlertAllowPrivate: envBool("ALERT_ALLOW_PRIVATE_WEBHOOKS", false),
 		LogVerifyDays:     envInt("LOG_VERIFY_DAYS", 2),
+		LogIndex:          envBool("LOG_INDEX", true),
+		LogIndexMBps:      envInt("LOG_INDEX_MBPS", 30),
 		SMTPAuth:          envBool("SMTP_AUTH", false),
 		SMTPAuthSocket:    env("SMTP_AUTH_SOCKET", "private/aliasbox-auth"),
 		PostfixQueueDir:   env("POSTFIX_QUEUE_DIR", "/var/spool/postfix"),
