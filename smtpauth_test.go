@@ -87,12 +87,17 @@ func TestSMTPLoginCredentialsAndPasswordFile(t *testing.T) {
 	}
 	// rotating gives a new password and the old one is gone from the file
 	_, out2 := su.do("POST", "/api/v1/sources/"+id+"/login", nil)
-	pw2 := out2["password"].(string)
+	pw2, user2 := out2["password"].(string), out2["user"].(string)
 	b, _ = os.ReadFile(a.cfg.SMTPAuthFile)
-	if pw2 == pw || strings.Count(string(b), "\n") != 1 {
-		t.Fatalf("rotation: %q", b)
+	if pw2 == pw || user2 == user || strings.Count(string(b), "\n") != 1 || strings.Contains(string(b), user+":") {
+		t.Fatalf("rotation must give a new user name and password and drop the old one: %q", b)
 	}
-	checkHash(t, strings.TrimPrefix(strings.TrimSpace(string(b)), user+":"), pw2)
+	checkHash(t, strings.TrimPrefix(strings.TrimSpace(string(b)), user2+":"), pw2)
+	// the old login is refused by the policy at once, whatever Dovecot's cache still remembers
+	if got := a.policyDecide(map[string]string{"client_address": "192.0.2.50", "protocol_state": "RCPT", "recipient": "123@clients.example.test", "sasl_username": user}); !strings.HasPrefix(got, "550") {
+		t.Fatalf("the old login after a rotation: %q", got)
+	}
+	user = user2
 	// listing shows that a login exists, never the secret
 	_, list := su.do("GET", "/api/v1/sources", nil)
 	it := list["items"].([]any)[0].(map[string]any)

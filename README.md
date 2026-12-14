@@ -54,7 +54,7 @@ Hourly seals (SHA-256 of each log file's content so far) are written into the ha
 
 ## SMTP login (optional)
 
-`ALIASBOX_SMTP_AUTH=true`: a source can log in with a generated user name and password (Sources page, shown once, stored as a salted hash) instead of relying on its IP address, for platforms whose address changes. A small auth-only Dovecot of our own checks the passwords for Postfix (cached, flushed when the list changes; about 0.25 ms of CPU per mail measured); AUTH is offered only after STARTTLS; a login never allows relaying; limits, *never limited* and logging work as for IP sources; a removed, rotated or disabled login stops at once. **Off by default, and then nothing extra runs.** See the guide for setup, cost and limits.
+`ALIASBOX_SMTP_AUTH=true`: a source can log in with a generated user name and password (Sources page, shown once, stored as a salted hash) instead of relying on its IP address, for platforms whose address changes. A small auth-only Dovecot of our own checks the passwords for Postfix (cached; about 0.25 ms of CPU per mail measured; Dovecot 2.3 and 2.4 both tested); AUTH is offered only after STARTTLS; a login never allows relaying; limits, *never limited* and logging work as for IP sources; a removed, rotated or disabled login stops at once (a rotation also changes the user name). **Off by default, and then nothing extra runs.** See the guide for setup, cost and limits.
 
 ## Abuse limits per source
 

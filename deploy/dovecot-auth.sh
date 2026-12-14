@@ -13,7 +13,8 @@ SOCK="${ALIASBOX_SMTP_AUTH_SOCKET:-private/aliasbox-auth}"
 case "$SOCK" in /*) ;; *) SOCK="${ALIASBOX_POSTFIX_QUEUE_DIR:-/var/spool/postfix}/$SOCK";; esac
 RUN="${ALIASBOX_DOVECOT_RUN:-/run/aliasbox-auth}"
 TTL="${ALIASBOX_SMTP_AUTH_CACHE_TTL:-60}"
-SUSER="${ALIASBOX_DOVECOT_SOCKET_USER:-postfix}"; SGROUP="${ALIASBOX_DOVECOT_SOCKET_GROUP:-postfix}"
+SUSER="${ALIASBOX_DOVECOT_SOCKET_USER:-postfix}"; SGROUP="${ALIASBOX_DOVECOT_SOCKET_GROUP:-postfix}"; SMODE="${ALIASBOX_DOVECOT_SOCKET_MODE:-0660}"
+[[ "$SMODE" =~ ^0[0-7]{3}$ ]] || { echo "ALIASBOX_DOVECOT_SOCKET_MODE must look like 0660" >&2; exit 2; }
 AUSER=""; [ -z "${ALIASBOX_DOVECOT_AUTH_USER:-}" ] || AUSER="  user = ${ALIASBOX_DOVECOT_AUTH_USER}"   # tests: run the auth process as root; production keeps Dovecot's own user (the file is group dovecot)
 [[ "$TTL" =~ ^[0-9]+$ ]] || { echo "ALIASBOX_SMTP_AUTH_CACHE_TTL must be a number of seconds" >&2; exit 2; }
 for v in "$FILE" "$SOCK" "$RUN"; do case "$v" in *[[:space:]]*|*'"'*) echo "paths must not contain spaces or quotes" >&2; exit 2;; esac; done
@@ -48,7 +49,7 @@ userdb static {
 service auth {
 $AUSER
   unix_listener $SOCK {
-    mode = 0660
+    mode = $SMODE
     user = $SUSER
     group = $SGROUP
   }
@@ -79,7 +80,7 @@ userdb {
 service auth {
 $AUSER
   unix_listener $SOCK {
-    mode = 0660
+    mode = $SMODE
     user = $SUSER
     group = $SGROUP
   }

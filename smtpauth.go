@@ -41,12 +41,15 @@ func newSMTPPassword() string { return randSecret(32) }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
 
+// smtpUserFor builds the login name. It ends in a random part that changes with every new password: a rotated login is
+// then a different user, so the old one stops at once on every Dovecot version (the policy refuses it, whatever Dovecot's
+// cache of the old name still says; Dovecot 2.4 also flushes the cache, 2.3 does not).
 func smtpUserFor(id int64, name string) string {
 	s := strings.Trim(slugRe.ReplaceAllString(strings.ToLower(name), "-"), "-")
-	if len(s) > 40 {
-		s = s[:40]
+	if len(s) > 32 {
+		s = s[:32]
 	}
-	return fmt.Sprintf("src-%d-%s", id, s)
+	return fmt.Sprintf("src-%d-%s-%s", id, s, randHex(2))
 }
 
 type authSync struct {
