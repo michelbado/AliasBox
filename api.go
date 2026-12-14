@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"embed"
 	"encoding/json"
@@ -202,25 +203,130 @@ func (a *App) adm(p *Principal, action, object string, detail map[string]any) {
 
 // ---------- login throttling ----------
 
+// Login throttling (B-032). Failures are counted in 15-minute windows under three keys:
+//
+//	up|<user>|<ip>  one user name from one address: 8 failures block that pair only, so nobody can lock a user out for everybody
+//	                else by failing logins for the name from elsewhere;
+//	ip|<ip>         one address: 20 failures (any names) block the address, the answer to password spraying from one place;
+//	u|<user>        one user name from everywhere: never a block, only a growing delay (loginDelay) on that name's attempts, which
+//	                slows a distributed guess without handing anyone a way to lock the real user out.
+//
+// Trusted addresses are exempt from all three (handlers_trusted.go). Keys of quiet clients are forgotten (prune).
+const (
+	loginPairMax    = 8
+	loginIPMax      = 20
+	loginWindow     = 15 * time.Minute
+	loginMaxKeys    = 500000
+	loginMaxSleeper = 256 // delayed logins held at the same time (each one only sleeps), beyond that the answer is 429
+)
+
 type loginLimiter struct {
-	mu sync.Mutex
-	m  map[string][]time.Time
+	mu       sync.Mutex
+	m        map[string][]time.Time
+	delay    time.Duration // base unit of the growing delay (default 100 ms; tests make it tiny)
+	sleepers int
+	sleep    func(ctx context.Context, d time.Duration) // replaceable in tests
 }
 
-func newLoginLimiter() *loginLimiter { return &loginLimiter{m: map[string][]time.Time{}} }
+func newLoginLimiter() *loginLimiter {
+	return &loginLimiter{m: map[string][]time.Time{}, delay: 100 * time.Millisecond, sleep: ctxSleep}
+}
 
-func (l *loginLimiter) blocked(key string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	cut := time.Now().Add(-15 * time.Minute)
+func ctxSleep(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+}
+
+// recent returns the timestamps of key inside the window (pruned in place).
+func (l *loginLimiter) recent(key string) []time.Time {
+	cut := time.Now().Add(-loginWindow)
 	v := l.m[key][:0]
 	for _, t := range l.m[key] {
 		if t.After(cut) {
 			v = append(v, t)
 		}
 	}
+	if len(v) == 0 {
+		delete(l.m, key)
+		return nil
+	}
 	l.m[key] = v
-	return len(v) >= 8
+	return v
+}
+
+func (l *loginLimiter) blocked(key string) bool { return l.blockedAt(key, loginPairMax) }
+
+func (l *loginLimiter) blockedAt(key string, max int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.recent(key)) >= max
+}
+
+func (l *loginLimiter) count(key string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.recent(key))
+}
+
+// loginDelay is how long attempts for a user name wait after n failures in the window (from everywhere): nothing up to 4, then
+// 2x per extra failure from one unit (100 ms), at most 3 s.
+func (l *loginLimiter) loginDelay(n int) time.Duration {
+	if n < 5 {
+		return 0
+	}
+	d := l.delay
+	for i := 5; i < n && d < 3*time.Second; i++ {
+		d *= 2
+	}
+	if d > 3*time.Second {
+		d = 3 * time.Second
+	}
+	return d
+}
+
+// wait sleeps d unless too many logins are already waiting; false = answer 429 instead.
+func (l *loginLimiter) wait(ctx context.Context, d time.Duration) bool {
+	l.mu.Lock()
+	if l.sleepers >= loginMaxSleeper {
+		l.mu.Unlock()
+		return false
+	}
+	l.sleepers++
+	l.mu.Unlock()
+	l.sleep(ctx, d)
+	l.mu.Lock()
+	l.sleepers--
+	l.mu.Unlock()
+	return true
+}
+
+// prune forgets the keys that have had no failure in the window and keeps the table bounded (an attacker with endless addresses
+// cannot grow it without limit: past loginMaxKeys the oldest keys are dropped). Returns how many keys it removed.
+func (l *loginLimiter) prune() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for k := range l.m {
+		if l.recent(k) == nil {
+			n++
+		}
+	}
+	for len(l.m) > loginMaxKeys {
+		var oldest string
+		var ot time.Time
+		for k, v := range l.m {
+			if oldest == "" || v[len(v)-1].Before(ot) {
+				oldest, ot = k, v[len(v)-1]
+			}
+		}
+		delete(l.m, oldest)
+		n++
+	}
+	return n
 }
 
 // reserve books an attempt before it is checked (check and booking under one lock, so parallel guesses cannot all slip
@@ -228,15 +334,8 @@ func (l *loginLimiter) blocked(key string) bool {
 func (l *loginLimiter) reserve(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	cut := time.Now().Add(-15 * time.Minute)
-	v := l.m[key][:0]
-	for _, t := range l.m[key] {
-		if t.After(cut) {
-			v = append(v, t)
-		}
-	}
-	if len(v) >= 8 {
-		l.m[key] = v
+	v := l.recent(key)
+	if len(v) >= loginPairMax {
 		return false
 	}
 	l.m[key] = append(v, time.Now())

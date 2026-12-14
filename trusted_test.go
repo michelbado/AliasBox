@@ -36,7 +36,7 @@ func TestTrustedAddressesCanSignInWhileBlockedAndNeverLockAnyoneOut(t *testing.T
 	}
 	id := int(out["id"].(float64))
 
-	// an outsider fails 8 times for "root": the username and his address are blocked, even for the right password
+	// an outsider fails 8 times for "root": that user name from his address is blocked, even for the right password
 	for i := 0; i < 8; i++ {
 		if c := loginFrom(t, a, "198.51.100.50", "root", "wrong-password-1"); c != 401 {
 			t.Fatalf("failure %d: want 401, got %d", i+1, c)
@@ -45,8 +45,8 @@ func TestTrustedAddressesCanSignInWhileBlockedAndNeverLockAnyoneOut(t *testing.T
 	if c := loginFrom(t, a, "198.51.100.50", "root", pw1); c != 429 {
 		t.Fatalf("blocked outsider with the right password: want 429, got %d", c)
 	}
-	if c := loginFrom(t, a, "198.51.100.99", "root", pw1); c != 429 {
-		t.Fatalf("the username is locked for other untrusted addresses too: want 429, got %d", c)
+	if c := loginFrom(t, a, "198.51.100.99", "root", pw1); c != 200 {
+		t.Fatalf("B-032: failures from one address must not lock the user for everybody else: want 200, got %d", c)
 	}
 	// ... but the admin at a trusted address signs in (IPv4 and IPv6 ranges)
 	if c := loginFrom(t, a, "192.0.2.10", "root", pw1); c != 200 {
@@ -71,9 +71,15 @@ func TestTrustedAddressesCanSignInWhileBlockedAndNeverLockAnyoneOut(t *testing.T
 	if c := loginFrom(t, a, "198.51.100.60", "aud", pw1); c != 200 {
 		t.Errorf("failures made from a trusted address must not lock the user for others: got %d", c)
 	}
-	// near misses are not trusted
+	// near misses are not trusted: they are throttled like any other address
+	for i := 0; i < 8; i++ {
+		loginFrom(t, a, "192.0.3.10", "root", "wrong-password-1")
+	}
 	if c := loginFrom(t, a, "192.0.3.10", "root", pw1); c != 429 {
-		t.Errorf("an address outside the trusted range stays blocked: got %d", c)
+		t.Errorf("an address outside the trusted range is throttled: got %d", c)
+	}
+	if c := loginFrom(t, a, "192.0.2.10", "root", pw1); c != 200 {
+		t.Errorf("while the trusted address is not: got %d", c)
 	}
 	// a disabled entry no longer exempts anyone
 	if c, _ := sa.do("PATCH", fmt.Sprintf("/api/v1/trusted-logins/%d", id), map[string]any{"disabled": true}); c != 200 {

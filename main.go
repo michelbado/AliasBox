@@ -180,6 +180,15 @@ func main() {
 	go a.servePolicy(polLn)
 	go a.tailMailLog(ctx)
 	go a.alertLoop(ctx)
+	go func() { // forget the login-throttle keys of clients that went quiet
+		for ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+			case <-time.After(5 * time.Minute):
+				a.lg.prune()
+			}
+		}
+	}()
 	if err := a.syncAuthFile(); err != nil {
 		log.Printf("SMTP login: password list not written: %v", err)
 	}
