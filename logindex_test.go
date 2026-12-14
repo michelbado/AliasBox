@@ -447,3 +447,42 @@ func TestSipHash24MatchesTheReferenceVectors(t *testing.T) {
 		in = append(in, byte(i))
 	}
 }
+
+// Unicode look-alikes: ripgrep -i treats the Kelvin sign (U+212A) as "k", the index does not, so such a file must never be skipped.
+func TestIndexNeverSkipsFilesWithNonASCIIInsideAddresses(t *testing.T) {
+	e := newIdxEnv(t, 3)
+	// day 2 gets a line whose address uses the Kelvin sign; day 3 only has non-ASCII text that is not part of an address
+	var rot2, rot3 string
+	ents, _ := os.ReadDir(filepath.Dir(e.a.cfg.MailLog))
+	var rotated []string
+	for _, x := range ents {
+		if rotatedRe.MatchString(x.Name()) {
+			rotated = append(rotated, filepath.Join(filepath.Dir(e.a.cfg.MailLog), x.Name()))
+		}
+	}
+	sort.Strings(rotated)
+	rot2, rot3 = rotated[1], rotated[0]
+	app := func(p, line string) {
+		f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+		f.WriteString(line + "\n")
+		f.Close()
+	}
+	app(rot2, plog(time.Now().Add(-48*time.Hour), "UNIQKELV0001", "to=<\u212Aim.target@email.local>, status=sent (250 OK)"))
+	app(rot3, plog(time.Now().Add(-72*time.Hour), "UNIQMUEL0001", "status=sent (250 OK) host said: Grüße aus München"))
+	if _, err := e.a.indexPass(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	hk, _, _ := headOf(sealFile{path: rot2, name: "x"})
+	hm, _, _ := headOf(sealFile{path: rot3, name: "x"})
+	if e.a.indexSaysNo(rot2, "never.present@email.local") {
+		t.Fatal("a file with non-ASCII text inside an address must never be skipped")
+	}
+	if !e.a.indexSaysNo(rot3, "never.present@email.local") {
+		t.Fatal("non-ASCII text outside addresses must not stop the index from working")
+	}
+	_ = hk
+	_ = hm
+	if res, sc := e.search(t, "kim.target@email.local"); res.IndexSkipped >= 6 || !contains(strings.Join(sc, " "), filepath.Base(rot2)) {
+		t.Fatalf("the flagged file must be scanned: skipped=%d scanned=%v", res.IndexSkipped, sc)
+	}
+}

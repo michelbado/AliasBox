@@ -33,7 +33,7 @@ import (
 
 const (
 	idxMagic      = "ABIX"
-	idxVersion    = 1
+	idxVersion    = 2 // 2: the header carries a flags byte (bit 0 = the file has non-ASCII text inside an address-like run)
 	idxHeaderSize = 72
 	idxPage       = 4096
 )
@@ -128,11 +128,24 @@ type tokenizer struct {
 	n    int
 	over bool
 	fn   func(tok []byte)
+	// Unicode safety: a plain scan (ripgrep -i, tokenContains) folds letters like the Kelvin sign U+212A to "k", the index
+	// does not (non-ASCII bytes split tokens). A file where a non-ASCII character sits inside a run that also holds an "@"
+	// is therefore flagged, and the index never answers for it (it is always scanned).
+	runHigh, runAt bool
+	Flagged        bool
 }
 
 func (t *tokenizer) feed(p []byte) {
 	for _, c := range p {
+		if c >= 0x80 {
+			t.runHigh = true
+			t.flush()
+			continue
+		}
 		if tokTable[c] {
+			if c == '@' {
+				t.runAt = true
+			}
 			if t.n < len(t.buf) {
 				if c >= 'A' && c <= 'Z' {
 					c += 'a' - 'A'
@@ -144,8 +157,17 @@ func (t *tokenizer) feed(p []byte) {
 			}
 			continue
 		}
+		t.endRun()
 		t.flush()
 	}
+}
+
+// endRun closes a run of token and non-ASCII bytes.
+func (t *tokenizer) endRun() {
+	if t.runHigh && t.runAt {
+		t.Flagged = true
+	}
+	t.runHigh, t.runAt = false, false
 }
 
 func (t *tokenizer) flush() {
@@ -289,6 +311,7 @@ func (a *App) indexValid(f sealFile, head string) bool {
 
 type idxHeader struct {
 	k     int
+	flags byte // bit 0: non-ASCII text inside an address-like run: never answer from this index
 	nbits uint64
 	len   int64
 	head  [32]byte
@@ -303,7 +326,7 @@ func readIdxHeader(r io.ReaderAt) (idxHeader, []byte, error) {
 	if string(b[0:4]) != idxMagic || b[4] != idxVersion || crc32.ChecksumIEEE(b[:68]) != binary.LittleEndian.Uint32(b[68:72]) {
 		return idxHeader{}, nil, errors.New("not a valid index")
 	}
-	h := idxHeader{k: int(b[5]), nbits: binary.LittleEndian.Uint64(b[8:16]), len: int64(binary.LittleEndian.Uint64(b[16:24])), items: binary.LittleEndian.Uint64(b[56:64])}
+	h := idxHeader{k: int(b[5]), flags: b[6], nbits: binary.LittleEndian.Uint64(b[8:16]), len: int64(binary.LittleEndian.Uint64(b[16:24])), items: binary.LittleEndian.Uint64(b[56:64])}
 	copy(h.head[:], b[24:56])
 	if h.k < 1 || h.k > 16 || h.nbits < 64 || h.nbits%8 != 0 {
 		return idxHeader{}, nil, errors.New("bad index parameters")
@@ -350,16 +373,15 @@ func (h *hll) estimate() uint64 {
 }
 
 // scanTokens reads a closed file once (decompressing if needed) and calls fn for every indexable token; mbps limits the speed.
-func (a *App) scanTokens(ctx context.Context, f sealFile, mbps int, fn func(tok []byte)) (int64, error) {
+func (a *App) scanTokens(ctx context.Context, f sealFile, mbps int, fn func(tok []byte)) (done int64, flagged bool, err error) {
 	r, err := openLogFile(f)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer r.Close()
 	tk := &tokenizer{fn: fn}
 	br := bufio.NewReaderSize(r, 1<<20)
 	buf := make([]byte, 256<<10)
-	var done int64
 	t0 := time.Now()
 	for {
 		n, rerr := br.Read(buf)
@@ -369,23 +391,24 @@ func (a *App) scanTokens(ctx context.Context, f sealFile, mbps int, fn func(tok 
 			if want := time.Duration(float64(done) / float64(mbps<<20) * float64(time.Second)); want > time.Since(t0) {
 				select {
 				case <-ctx.Done():
-					return done, ctx.Err()
+					return done, false, ctx.Err()
 				case <-time.After(want - time.Since(t0)):
 				}
 			}
 		}
 		if ctx.Err() != nil {
-			return done, ctx.Err()
+			return done, false, ctx.Err()
 		}
 		if rerr == io.EOF {
 			break
 		}
 		if rerr != nil {
-			return done, rerr
+			return done, false, rerr
 		}
 	}
+	tk.endRun()
 	tk.flush()
-	return done, nil
+	return done, tk.Flagged, nil
 }
 
 // buildIndex reads one closed file twice (count the different tokens, then fill a filter of the right size) and writes its index.
@@ -395,7 +418,7 @@ func (a *App) buildIndex(ctx context.Context, f sealFile, head string, mbps int)
 		return err
 	}
 	hl := &hll{}
-	if _, err := a.scanTokens(ctx, f, mbps, hl.add); err != nil {
+	if _, _, err := a.scanTokens(ctx, f, mbps, hl.add); err != nil {
 		return err
 	}
 	items := uint64(float64(hl.estimate())*1.15) + 1024 // 10 bits per expected token: about 1% false positives
@@ -407,7 +430,7 @@ func (a *App) buildIndex(ctx context.Context, f sealFile, head string, mbps int)
 	sk := newSipKey(a.keys.logidx)
 	var count uint64
 	var recent [4096]uint64 // the same address/queue id repeats on neighbouring lines: skip what was just added
-	done, err := a.scanTokens(ctx, f, mbps, func(tok []byte) {
+	done, flagged, err := a.scanTokens(ctx, f, mbps, func(tok []byte) {
 		h1, h2 := sk.pair(tok)
 		if slot := &recent[h1&4095]; *slot == h1 {
 			return
@@ -430,6 +453,9 @@ func (a *App) buildIndex(ctx context.Context, f sealFile, head string, mbps int)
 	var hd [idxHeaderSize]byte
 	copy(hd[0:4], idxMagic)
 	hd[4], hd[5] = idxVersion, bloomHashes
+	if flagged {
+		hd[6] = 1
+	}
 	binary.LittleEndian.PutUint64(hd[8:16], nbits)
 	binary.LittleEndian.PutUint64(hd[16:24], uint64(done))
 	hb, _ := hexDecode32(head)
@@ -501,6 +527,9 @@ func (a *App) indexSaysNo(path, tok string) bool {
 	h, _, err := readIdxHeader(fh)
 	if err != nil {
 		return false
+	}
+	if h.flags&1 != 0 {
+		return false // see tokenizer: Unicode look-alikes could hide a match from the index
 	}
 	if now, err := fileLen(f); err != nil || !sameLen(f, h.len, now) {
 		return false // the file is not the one that was indexed
