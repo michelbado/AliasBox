@@ -1,5 +1,8 @@
 module aliasbox
 
+// Go 1.26 is the minimum supported version because the dependency versions in use require it (golang.org/x/crypto, x/sys,
+// modernc.org/sqlite and libc all say go 1.26.0): `go list -m -f '{{.Path}} go{{.GoVersion}}' all`. Supporting an older Go would mean
+// downgrading those. A Go 1.21 or newer on the build host fetches the 1.26 toolchain by itself (GOTOOLCHAIN=auto, needs internet).
 go 1.26.0
 
 require (

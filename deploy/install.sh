@@ -4,7 +4,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 1; }
-command -v go >/dev/null || { echo "Go (1.24+) is needed to build"; exit 1; }
 
 # 1. packages (first install only)
 # libsasl2-modules: Postfix needs it to log in at the relay (PLAIN/LOGIN); ca-certificates: to verify the relay's certificate
@@ -15,8 +14,17 @@ if [ -n "$need" ]; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $need
 fi
 
-# 2. build
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o aliasbox .
+# 2. build. Either build here (go.mod needs Go 1.26; a Go 1.21 or newer downloads that toolchain by itself, which needs internet access
+#    to proxy.golang.org on the first build) or use a binary built elsewhere: put it here as ./aliasbox (CGO_ENABLED=0 go build -trimpath -o aliasbox .)
+#    and run this script with ALIASBOX_PREBUILT=1 (it is also used automatically when this host has no Go at all).
+if [ "${ALIASBOX_PREBUILT:-}" = 1 ] || { ! command -v go >/dev/null && [ -x ./aliasbox ]; }; then
+  [ -x ./aliasbox ] || { echo "ALIASBOX_PREBUILT=1 but ./aliasbox is missing or not executable"; exit 1; }
+  echo "using the prebuilt ./aliasbox: $(./aliasbox version)"
+else
+  command -v go >/dev/null || { echo "Go is needed to build (Go 1.26, or any Go 1.21+ which fetches it), or copy a prebuilt ./aliasbox here and run again"; exit 1; }
+  gv=$(go env GOVERSION | sed 's/^go//'); [ "$(printf '%s\n1.21\n' "$gv" | sort -V | head -1)" = 1.21 ] || { echo "Go $gv is too old: 1.21 or newer is needed (it fetches the Go 1.26 toolchain go.mod asks for)"; exit 1; }
+  CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o aliasbox .
+fi
 
 # 3. user, directories, config skeleton
 id aliasbox &>/dev/null || useradd --system --home /var/lib/aliasbox --shell /usr/sbin/nologin aliasbox

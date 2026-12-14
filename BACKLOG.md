@@ -11,7 +11,6 @@ Priority: P1 = before production use, P2 = soon after, P3 = nice to have.
 | B-048 | P3 | TLS client certificates as another way to identify a source | Postfix can recognise a platform by the fingerprint of a client certificate without any auth service (`smtpd_tls_ask_ccert`, `check_ccert_access`), at no per-login cost; map the fingerprint to a Source. Follow-up of B-019 (SMTP login with Dovecot is done). |
 | B-006 | P3 | Retention for the admin audit log | Admin audit stays in SQLite (small). Define archive/legal-hold policy; chain must survive archiving (anchor hash). Mail logs: `ALIASBOX_RETAIN_DAYS`. |
 | B-011 | P3 | Optional direct delivery with DKIM/SPF/DMARC | Per-domain DKIM keys, only if sending without the relay. |
-| B-015 | P3 | Pin Go version in `go.mod` | go.mod says `go 1.26.0` because the toolchain was auto-downloaded; decide the minimum supported version. |
 | B-016 | P3 | UI polish | CSV export of search results, alias paging inside the client dialog, bulk import page, queue filters by client. |
 | B-017 | P3 | Optional message subject / hash in the logs | Currently never logged (Postfix does not log subjects either); maybe a configurable salted hash for correlation. |
 | B-032 | P3 | Login throttle: remaining hardening | The admin-lockout problem is solved for trusted addresses (C-055). Still open: untrusted users stay lockable by anyone (key the lockout on username+IP, add a growing delay instead of a hard block) and stale throttle keys are never pruned from memory. |

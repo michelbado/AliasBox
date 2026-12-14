@@ -91,6 +91,8 @@ Each API key has an optional **allowed-from list** (IPs/CIDRs; other addresses g
 
 ## Install / upgrade (Debian/Ubuntu)
 
+Building needs **Go 1.26** (the minimum, because the dependencies require it): a Go 1.21 or newer on the host downloads that toolchain by itself (internet access needed once), or build the binary on another machine (`CGO_ENABLED=0 go build -trimpath -o aliasbox .`), copy it next to `deploy/install.sh` and run the script with `ALIASBOX_PREBUILT=1` (no Go needed on the server).
+
 ```
 sudo ./deploy/install.sh               # first run creates /etc/aliasbox/aliasbox.env and stops
 sudoedit /etc/aliasbox/aliasbox.env    # domain(s), host name, relay credentials

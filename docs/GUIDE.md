@@ -338,6 +338,8 @@ Not covered by these numbers: a sustained run through a real relay, TLS on inbou
 
 ## 11. Operations
 
+**Build requirements**: Go 1.26 is the minimum (the dependency versions in use require it; see the comment in `go.mod`). A Go 1.21 or newer fetches that toolchain automatically (internet access on the first build); on a host without internet or without Go, build the binary elsewhere (`CGO_ENABLED=0 go build -trimpath -o aliasbox .`, a static file), put it next to `deploy/install.sh` and run `ALIASBOX_PREBUILT=1 ./deploy/install.sh`.
+
 * **Install / upgrade**: `sudo ./deploy/install.sh` (re-running it is the upgrade; migrations run at start; snapshot if `sqlite3` exists).
 * **First login**: user `admin`, one-time password printed once (`journalctl -u aliasbox | grep -A3 "FIRST RUN"`), change forced.
 * **Lost admin password**: `aliasbox reset-password <user>` on the host (audited).

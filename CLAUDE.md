@@ -13,7 +13,7 @@ AliasBox is a mail-masking gateway: platforms send to `alias@<masking domain>` a
 ## Commands
 
 ```
-go build -o aliasbox .                       # pure Go, no CGO
+go build -o aliasbox .                       # pure Go, no CGO; needs Go 1.26 (the dependencies require it, see the comment in go.mod; an older Go 1.21+ fetches the toolchain itself)
 go vet ./... && gofmt -l .                   # gofmt -l must print nothing
 go test ./...                                # unit + API + log-search + config-script + TLS + 200k-row scale test (~60 s; needs postconf/openssl, those tests skip if missing)
 go test -run TestSearchStaysFast -v .        # with ALIASBOX_SCALE=1000000 for the 1M-row run (~80 s)
