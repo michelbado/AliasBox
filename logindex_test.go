@@ -143,11 +143,11 @@ func TestIndexSkipsFilesWithoutTheTermAndKeepsTheResultsIdentical(t *testing.T) 
 }
 
 func TestIndexNeverAnswersPartialTermsOpenFilesOrWhatItDoesNotKnow(t *testing.T) {
-	e := newIdxEnv(t, 6)
+	e := newIdxEnv(t, 3) // small on purpose: a search stops at 200 messages (searchMaxTx), which would make "scanned everything" depend on timing
 	e.a.indexPass(context.Background(), false)
 	_, all := e.search(t, "email.local") // a partial term: not answerable from the index
-	if len(all) != 6*2+1 {
-		t.Fatalf("a partial term must scan every file (12 closed + the live log), scanned %d: %v", len(all), all)
+	if len(all) != 3*2+1 {
+		t.Fatalf("a partial term must scan every file (6 closed + the live log), scanned %d: %v", len(all), all)
 	}
 	// the live (open) file is always scanned, even for a term the index would reject for every closed file
 	_, sc := e.search(t, "nobody-at-all@email.local")
@@ -469,6 +469,8 @@ func TestIndexNeverSkipsFilesWithNonASCIIInsideAddresses(t *testing.T) {
 	}
 	app(rot2, plog(time.Now().Add(-48*time.Hour), "UNIQKELV0001", "to=<\u212Aim.target@email.local>, status=sent (250 OK)"))
 	app(rot3, plog(time.Now().Add(-72*time.Hour), "UNIQMUEL0001", "status=sent (250 OK) host said: Grüße aus München"))
+	rot1 := rotated[2]
+	app(rot1, plog(time.Now().Add(-24*time.Hour), "9AE1\u017F24F3F", "status=sent (250 OK)")) // a queue-id-like word with a long s (folds to "s")
 	if _, err := e.a.indexPass(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
@@ -484,5 +486,11 @@ func TestIndexNeverSkipsFilesWithNonASCIIInsideAddresses(t *testing.T) {
 	_ = hm
 	if res, sc := e.search(t, "kim.target@email.local"); res.IndexSkipped >= 6 || !contains(strings.Join(sc, " "), filepath.Base(rot2)) {
 		t.Fatalf("the flagged file must be scanned: skipped=%d scanned=%v", res.IndexSkipped, sc)
+	}
+	if e.a.indexSaysNo(rot1, "never01234") {
+		t.Fatal("a file with a non-ASCII look-alike inside a queue-id-like word must never be skipped")
+	}
+	if _, sc := e.search(t, "9ae1s24f3f"); !contains(strings.Join(sc, " "), filepath.Base(rot1)) {
+		t.Fatalf("the flagged file must be scanned for the queue-id-like term: %v", sc)
 	}
 }

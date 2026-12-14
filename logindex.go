@@ -129,9 +129,12 @@ type tokenizer struct {
 	over bool
 	fn   func(tok []byte)
 	// Unicode safety: a plain scan (ripgrep -i, tokenContains) folds letters like the Kelvin sign U+212A to "k", the index
-	// does not (non-ASCII bytes split tokens). A file where a non-ASCII character sits inside a run that also holds an "@"
-	// is therefore flagged, and the index never answers for it (it is always scanned).
+	// does not (non-ASCII bytes split tokens). Only U+212A and U+017F fold to ASCII letters (k, s), but any run that holds a
+	// non-ASCII character AND could be part of an indexed token (it has an "@", or at least 7 ASCII letters/digits, enough to
+	// become a queue-id-like word of 8 with one look-alike) flags the file, and the index never answers for a flagged file
+	// (it is always scanned). Plain non-ASCII words ("Grüße", "München") do not flag it.
 	runHigh, runAt bool
+	runAlnum       int
 	Flagged        bool
 }
 
@@ -145,6 +148,8 @@ func (t *tokenizer) feed(p []byte) {
 		if tokTable[c] {
 			if c == '@' {
 				t.runAt = true
+			} else if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+				t.runAlnum++
 			}
 			if t.n < len(t.buf) {
 				if c >= 'A' && c <= 'Z' {
@@ -164,10 +169,10 @@ func (t *tokenizer) feed(p []byte) {
 
 // endRun closes a run of token and non-ASCII bytes.
 func (t *tokenizer) endRun() {
-	if t.runHigh && t.runAt {
+	if t.runHigh && (t.runAt || t.runAlnum >= 7) {
 		t.Flagged = true
 	}
-	t.runHigh, t.runAt = false, false
+	t.runHigh, t.runAt, t.runAlnum = false, false, 0
 }
 
 func (t *tokenizer) flush() {
