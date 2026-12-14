@@ -13,9 +13,10 @@ type Source struct {
 	Name string
 	Nets []*net.IPNet
 	// Abuse limits (B-027). Mode "none" (the default) means this source is exempt: nothing is counted, nothing is ever limited.
-	Mode    string // none | alert | enforce
-	PerMin  int
-	PerHour int
+	SMTPUser string // login name of this source (empty = none); only set when ALIASBOX_SMTP_AUTH has a hash for it
+	Mode     string // none | alert | enforce
+	PerMin   int
+	PerHour  int
 }
 
 type Sources struct {
@@ -52,9 +53,9 @@ func (s *Sources) Reload() error {
 	if s.table == "trusted_logins" { // never built from input: a fixed whitelist of two table names
 		table = s.table
 	}
-	q := `SELECT id,name,cidrs,'none',0,0 FROM ` + table + ` WHERE disabled=0`
+	q := `SELECT id,name,cidrs,'none',0,0,'' FROM ` + table + ` WHERE disabled=0`
 	if table == "sources" {
-		q = `SELECT id,name,cidrs,limit_mode,limit_per_minute,limit_per_hour FROM sources WHERE disabled=0`
+		q = `SELECT id,name,cidrs,limit_mode,limit_per_minute,limit_per_hour,CASE WHEN pass_hash LIKE '{SSHA256}%' THEN COALESCE(smtp_user,'') ELSE '' END FROM sources WHERE disabled=0`
 	}
 	rows, err := s.db.r.Query(q)
 	if err != nil {
@@ -65,7 +66,7 @@ func (s *Sources) Reload() error {
 	for rows.Next() {
 		var x Source
 		var cidrs string
-		if err := rows.Scan(&x.ID, &x.Name, &cidrs, &x.Mode, &x.PerMin, &x.PerHour); err != nil {
+		if err := rows.Scan(&x.ID, &x.Name, &cidrs, &x.Mode, &x.PerMin, &x.PerHour, &x.SMTPUser); err != nil {
 			return err
 		}
 		x.Nets, _ = parseCIDRs(cidrs)
@@ -85,6 +86,20 @@ func (s *Sources) ByIP(ip net.IP) *Source {
 			if n.Contains(ip) {
 				return &(*l)[i]
 			}
+		}
+	}
+	return nil
+}
+
+// ByUser finds the enabled source whose SMTP login is this user name.
+func (s *Sources) ByUser(user string) *Source {
+	l := s.p.Load()
+	if l == nil || user == "" {
+		return nil
+	}
+	for i := range *l {
+		if (*l)[i].SMTPUser == user {
+			return &(*l)[i]
 		}
 	}
 	return nil

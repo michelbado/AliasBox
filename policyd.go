@@ -19,9 +19,24 @@ func (a *App) policyDecide(at map[string]string) string {
 	ip := net.ParseIP(ipStr)
 	src := a.src.ByIP(ip)
 	ev := ActEvent{IP: ipStr, Sender: at["sender"], QueueID: at["queue_id"]}
+	if u := at["sasl_username"]; u != "" && a.cfg.SMTPAuth {
+		// the client logged in (Dovecot checked the password): the login names the source, and it wins over the address.
+		// A login that is not, or no longer, an enabled source (credentials removed, source disabled) is refused at once,
+		// whatever Dovecot's cache remembers.
+		if src = a.src.ByUser(u); src == nil {
+			ev.Action = "mail.rejected_unauthorized"
+			ev.Alias = strings.ToLower(at["recipient"])
+			a.abuseNoteUnauthorized(time.Now())
+			a.act.Log(ev)
+			return "550 5.7.1 Login not authorized"
+		}
+	}
 	if src == nil {
-		if at["protocol_state"] == "CONNECT" && ip != nil && ip.IsLoopback() {
+		if !a.cfg.SMTPAuth && at["protocol_state"] == "CONNECT" && ip != nil && ip.IsLoopback() {
 			return "550 5.7.1 Client host not authorized" // our own health probe (TCP connect to port 25): not worth a log line
+		}
+		if a.cfg.SMTPAuth && at["protocol_state"] == "CONNECT" {
+			return "DUNNO" // may still log in (also our own bare health probe, which sends nothing); without a login it is refused at the first recipient
 		}
 		ev.Action = "mail.rejected_unauthorized"
 		ev.Alias = strings.ToLower(at["recipient"])

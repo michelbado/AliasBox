@@ -52,6 +52,10 @@ The **Alerts** page (admin; auditor read-only) switches alert kinds on or off an
 
 Hourly seals (SHA-256 of each log file's content so far) are written into the hash-chained audit log for the activity, access and Postfix mail logs; **Verify mail logs** (Audit log page, `GET /api/v1/logs/verify`, `aliasbox verify-logs [days]`) reports files that were modified, truncated or deleted since. Seals follow the content, not the name, so rotation and compression are fine. A daily self-check feeds the health page and an alert. See the guide for the limits.
 
+## SMTP login (optional)
+
+`ALIASBOX_SMTP_AUTH=true`: a source can log in with a generated user name and password (Sources page, shown once, stored as a salted hash) instead of relying on its IP address, for platforms whose address changes. A small auth-only Dovecot of our own checks the passwords for Postfix (cached, flushed when the list changes; about 0.25 ms of CPU per mail measured); AUTH is offered only after STARTTLS; a login never allows relaying; limits, *never limited* and logging work as for IP sources; a removed, rotated or disabled login stops at once. **Off by default, and then nothing extra runs.** See the guide for setup, cost and limits.
+
 ## Abuse limits per source
 
 Optional per *Source*: recipients per minute / per hour. Default and recommended for trusted platforms: mode **none** = never counted, never limited. `alert` only alerts; `enforce` answers over-limit recipients with a temporary `450` (nothing lost, the sender retries). Plus an alert for floods of connections from unauthorized addresses. Settings: Sources page or `limit_mode` / `limit_per_minute` / `limit_per_hour` on `POST/PATCH /sources`.

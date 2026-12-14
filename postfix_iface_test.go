@@ -756,3 +756,66 @@ func TestPostfixConfigBounceDelivery(t *testing.T) {
 		t.Error("an unknown ALIASBOX_BOUNCE_DELIVERY must be refused")
 	}
 }
+
+// SMTP login (B-019): off by default (nothing offered), on only with TLS, sensible values, nothing relays.
+func TestPostfixConfigSMTPAuth(t *testing.T) {
+	postconf, err := exec.LookPath("postconf")
+	if err != nil {
+		t.Skip("postconf not installed")
+	}
+	cert := filepath.Join(t.TempDir(), "c.pem")
+	os.WriteFile(cert, []byte("x"), 0o644)
+	run := func(extra ...string) (map[string]string, string, error) {
+		dir := t.TempDir()
+		os.WriteFile(filepath.Join(dir, "main.cf"), []byte("queue_directory = "+dir+"\n"), 0o644)
+		cmd := exec.Command("bash", "deploy/postfix-config.sh", dir)
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "ALIASBOX_DOMAINS=mask.example.test", "ALIASBOX_HOSTNAME=mx.example.test", "ALIASBOX_ENVELOPE_FROM=bounce@example.test", "ALIASBOX_RELAY_HOST=127.0.0.1:2626", "ALIASBOX_RELAY_TLS=none"}, extra...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return nil, string(out), err
+		}
+		got := map[string]string{}
+		for _, k := range []string{"smtpd_sasl_auth_enable", "smtpd_sasl_type", "smtpd_sasl_path", "smtpd_tls_auth_only", "smtpd_client_auth_rate_limit", "smtpd_recipient_restrictions", "smtpd_relay_restrictions"} {
+			o, _ := exec.Command(postconf, "-c", dir, "-xh", k).Output()
+			got[k] = strings.TrimSpace(string(o))
+		}
+		return got, "", nil
+	}
+	tlsEnv := []string{"ALIASBOX_SMTP_TLS_CERT=" + cert, "ALIASBOX_SMTP_TLS_KEY=" + cert}
+	// off: nothing offered, and the script is idempotent when it was on before
+	off, out, err := run()
+	if err != nil || off["smtpd_sasl_auth_enable"] != "no" || off["smtpd_sasl_type"] == "dovecot" || off["smtpd_tls_auth_only"] != "no" {
+		t.Fatalf("default must offer no login: %v %s %v", off, out, err)
+	}
+	// on, with TLS
+	on, out, err := run(append(tlsEnv, "ALIASBOX_SMTP_AUTH=true")...)
+	if err != nil {
+		t.Fatalf("on: %v %s", err, out)
+	}
+	if on["smtpd_sasl_auth_enable"] != "yes" || on["smtpd_sasl_type"] != "dovecot" || on["smtpd_sasl_path"] != "private/aliasbox-auth" ||
+		on["smtpd_tls_auth_only"] != "yes" || on["smtpd_client_auth_rate_limit"] != "0" {
+		t.Fatalf("settings with login on: %v", on)
+	}
+	if strings.Contains(on["smtpd_recipient_restrictions"]+on["smtpd_relay_restrictions"], "permit_sasl_authenticated") {
+		t.Fatal("a login must never open relaying: permit_sasl_authenticated must not appear")
+	}
+	// custom socket and rate
+	on2, _, err := run(append(tlsEnv, "ALIASBOX_SMTP_AUTH=true", "ALIASBOX_SMTP_AUTH_SOCKET=/run/x/auth", "ALIASBOX_SMTP_AUTH_RATE=5")...)
+	if err != nil || on2["smtpd_sasl_path"] != "/run/x/auth" || on2["smtpd_client_auth_rate_limit"] != "5" {
+		t.Fatalf("custom values: %v %v", on2, err)
+	}
+	// refused: no TLS at all (passwords would cross the network in clear), bad values
+	for _, bad := range [][]string{
+		{"ALIASBOX_SMTP_AUTH=true"},
+		append(append([]string{}, tlsEnv...), "ALIASBOX_SMTP_AUTH=maybe"),
+		append(append([]string{}, tlsEnv...), "ALIASBOX_SMTP_AUTH=true", "ALIASBOX_SMTP_AUTH_RATE=lots"),
+	} {
+		if _, out, err := run(bad...); err == nil {
+			t.Errorf("%v must be refused (%s)", bad, out)
+		}
+	}
+	// lab override: AUTH without TLS is possible only on request
+	lab, _, err := run("ALIASBOX_SMTP_AUTH=true", "ALIASBOX_SMTP_AUTH_ALLOW_PLAIN=true")
+	if err != nil || lab["smtpd_tls_auth_only"] != "no" {
+		t.Fatalf("lab override: %v %v", lab, err)
+	}
+}

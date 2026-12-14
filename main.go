@@ -44,6 +44,7 @@ type App struct {
 	alertEng     *alertEngine // alert watcher state (alerts.go)
 	abuse        abuseStore   // per-source rate counters (abuse.go)
 	logSeal      logSealer    // tamper evidence for the mail logs (logseal.go)
+	authFile     authSync     // Dovecot password list (smtpauth.go)
 	mfa          mfaStore     // sign-ins waiting for the second factor
 	keyMu        sync.Mutex
 	keyUses      map[int64]*keyUse // per API key change counters (keylimit.go)
@@ -167,6 +168,9 @@ func main() {
 	go a.servePolicy(polLn)
 	go a.tailMailLog(ctx)
 	go a.alertLoop(ctx)
+	if err := a.syncAuthFile(); err != nil {
+		log.Printf("SMTP login: password list not written: %v", err)
+	}
 	go a.logSealLoop(ctx)
 	go func() { // housekeeping: compress/expire activity logs, drop expired sessions
 		for {
@@ -200,6 +204,9 @@ func main() {
 			time.Sleep(30 * time.Second)
 			a.src.Reload()
 			a.trustedSet().Reload()
+			if err := a.syncAuthFile(); err != nil {
+				log.Printf("SMTP login: password list not written: %v", err)
+			}
 		}
 	}()
 	au.Log(Event{Kind: "admin", Actor: "system", IP: "-", Action: "system.start", Object: "aliasbox", Detail: map[string]any{"version": version}})

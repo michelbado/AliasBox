@@ -82,6 +82,8 @@ func (a *App) registerRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET "+v+"/sources", a.route("sources:manage", a.listSources))
 	m.HandleFunc("POST "+v+"/sources", a.route("sources:manage", a.createSource))
 	m.HandleFunc("PATCH "+v+"/sources/{id}", a.route("sources:manage", a.patchSource))
+	m.HandleFunc("POST "+v+"/sources/{id}/login", a.route("sources:manage", a.sourceLoginCreate))
+	m.HandleFunc("DELETE "+v+"/sources/{id}/login", a.route("sources:manage", a.sourceLoginDelete))
 	m.HandleFunc("DELETE "+v+"/sources/{id}", a.route("sources:manage", a.deleteSource))
 
 	m.HandleFunc("GET "+v+"/apikeys", a.route("keys:manage", a.listKeys))

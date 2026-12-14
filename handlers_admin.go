@@ -173,7 +173,7 @@ func (a *App) deleteUser(w http.ResponseWriter, r *http.Request, p *Principal) (
 // ---------- SMTP sources ----------
 
 func (a *App) listSources(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {
-	rows, err := a.db.r.Query(`SELECT id,name,cidrs,disabled,created_at,limit_mode,limit_per_minute,limit_per_hour FROM sources ORDER BY id`)
+	rows, err := a.db.r.Query(`SELECT id,name,cidrs,disabled,created_at,limit_mode,limit_per_minute,limit_per_hour,COALESCE(smtp_user,''),COALESCE(pass_hash,'') FROM sources ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -181,14 +181,14 @@ func (a *App) listSources(w http.ResponseWriter, r *http.Request, p *Principal) 
 	items := []map[string]any{}
 	for rows.Next() {
 		var id, created int64
-		var name, cidrs, mode string
+		var name, cidrs, mode, suser, shash string
 		var dis, pm, ph int
-		rows.Scan(&id, &name, &cidrs, &dis, &created, &mode, &pm, &ph)
+		rows.Scan(&id, &name, &cidrs, &dis, &created, &mode, &pm, &ph, &suser, &shash)
 		m1, m60 := a.abuseCounts(id, time.Now())
 		items = append(items, map[string]any{"id": id, "name": name, "cidrs": cidrs, "disabled": dis == 1, "created_at": created,
-			"limit_mode": mode, "limit_per_minute": pm, "limit_per_hour": ph, "recipients_last_minute": m1, "recipients_last_hour": m60})
+			"smtp_user": suser, "has_login": strings.HasPrefix(shash, authHashPrefix) && suser != "", "limit_mode": mode, "limit_per_minute": pm, "limit_per_hour": ph, "recipients_last_minute": m1, "recipients_last_hour": m60})
 	}
-	return map[string]any{"items": items}, nil
+	return map[string]any{"items": items, "smtp_auth": a.cfg.SMTPAuth}, nil
 }
 
 func (a *App) createSource(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {
@@ -281,6 +281,7 @@ func (a *App) patchSource(w http.ResponseWriter, r *http.Request, p *Principal) 
 		changes["disabled"] = *in.Disabled
 	}
 	a.src.Reload()
+	a.syncAuthFile()
 	a.adm(p, "source.update", name, changes)
 	return map[string]bool{"ok": true}, nil
 }
@@ -296,6 +297,7 @@ func (a *App) deleteSource(w http.ResponseWriter, r *http.Request, p *Principal)
 	}
 	a.db.w.Exec(`DELETE FROM sources WHERE id=?`, id)
 	a.src.Reload()
+	a.syncAuthFile()
 	a.adm(p, "source.delete", name, nil)
 	return map[string]bool{"ok": true}, nil
 }

@@ -173,6 +173,30 @@ apply "smtpd_client_restrictions=check_policy_service inet:$POL" \
       "smtpd_recipient_restrictions=reject_non_fqdn_recipient, check_policy_service inet:$POL, reject_unauth_destination" \
       "smtpd_policy_service_default_action=451 4.3.5 policy service unavailable"
 
+# --- SMTP login for platforms without a fixed address (B-019): Postfix asks the AliasBox auth service (Dovecot, auth only) ---
+#   ALIASBOX_SMTP_AUTH = false (default) | true    off: nothing is offered and nothing extra runs
+#   ALIASBOX_SMTP_AUTH_SOCKET   Dovecot's auth socket as Postfix sees it (default private/aliasbox-auth, relative to the queue directory)
+#   ALIASBOX_SMTP_AUTH_RATE     optional: login attempts per minute and client address, beyond that Postfix answers 450 (default 0 = no limit: a platform
+#                               that logs in on every connection at high volume needs thousands per minute; Dovecot already delays repeated failures
+#                               and ALIASBOX_SMTP_CLIENT_CONNS bounds parallel connections. Postfix never applies it to $mynetworks, i.e. loopback)
+#   ALIASBOX_SMTP_AUTH_ALLOW_PLAIN = true   lab only: also offer AUTH without TLS (default: AUTH is offered only after STARTTLS / on SMTPS)
+# A login only identifies a *Source* (see the Sources page); who may send what is still decided by the policy service, and
+# nothing can be relayed to foreign domains (permit_sasl_authenticated is deliberately NOT used).
+case "${ALIASBOX_SMTP_AUTH:-false}" in true|1) AUTH=yes;; false|0|"") AUTH=no;; *) fail "ALIASBOX_SMTP_AUTH must be true or false";; esac
+if [ "$AUTH" = yes ]; then
+  AUTH_PLAIN="${ALIASBOX_SMTP_AUTH_ALLOW_PLAIN:-false}"
+  case "$AUTH_PLAIN" in true|false) ;; *) fail "ALIASBOX_SMTP_AUTH_ALLOW_PLAIN must be true or false";; esac
+  [ "$TLS_ANY" = yes ] || [ "$AUTH_PLAIN" = true ] || fail "ALIASBOX_SMTP_AUTH needs inbound TLS (ALIASBOX_SMTP_TLS_CERT/KEY or ALIASBOX_SMTPS_PORT): passwords must not cross the network in clear text"
+  AUTH_RATE="${ALIASBOX_SMTP_AUTH_RATE:-0}"
+  [[ "$AUTH_RATE" =~ ^[0-9]+$ ]] || fail "ALIASBOX_SMTP_AUTH_RATE must be a number"
+  TLS_ONLY=yes; [ "$AUTH_PLAIN" = true ] && TLS_ONLY=no
+  apply "smtpd_sasl_auth_enable=yes" "smtpd_sasl_type=dovecot" "smtpd_sasl_path=${ALIASBOX_SMTP_AUTH_SOCKET:-private/aliasbox-auth}" \
+        "smtpd_sasl_security_options=noanonymous" "smtpd_tls_auth_only=$TLS_ONLY" "smtpd_client_auth_rate_limit=$AUTH_RATE"
+else
+  apply "smtpd_sasl_auth_enable=no" "smtpd_tls_auth_only=no" "smtpd_client_auth_rate_limit=0"
+  "${PC[@]}" -X smtpd_sasl_type smtpd_sasl_path smtpd_sasl_security_options 2>/dev/null || true
+fi
+
 # --- delivery: everything leaves through the relay; only the ENVELOPE sender is rewritten ---
 # Postfix's own senders (null sender, MAILER-DAEMON/double-bounce at this host) are never rewritten (C-066);
 # the host name is matched exactly so a platform cannot opt out of the rewrite with a look-alike sender, and

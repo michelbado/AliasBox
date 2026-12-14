@@ -292,6 +292,9 @@ func (a *App) healthDetail() *healthReport {
 	if a.cfg.SMTPTLSCert != "" {
 		rep.Components = append(rep.Components, a.checkSMTPCert())
 	}
+	if a.cfg.SMTPAuth {
+		rep.Components = append(rep.Components, a.checkSMTPAuth())
+	}
 	rep.Components = append(rep.Components, a.checkQueue(), a.checkRelay(), a.checkWebTLS(),
 		a.checkDisk("disk_data", a.cfg.DataDir), a.checkDisk("disk_log", a.cfg.LogDir), a.checkLogs(), a.checkLogSeal(), a.checkProcess())
 	for _, c := range rep.Components {

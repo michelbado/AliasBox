@@ -72,7 +72,7 @@ func alertTitle(id string) string {
 // component name (from health.go) -> alert kind
 func alertKindOf(component string) string {
 	switch component {
-	case "api", "database", "socketmap", "policy", "postfix_smtp", "postfix_smtps", "process":
+	case "api", "database", "socketmap", "policy", "postfix_smtp", "postfix_smtps", "smtp_auth", "process":
 		return "service_down"
 	case "postfix_queue":
 		return "queue"

@@ -47,6 +47,11 @@ type Config struct {
 	AllowRemoteHooks bool
 	// Alert webhooks may point at private/local addresses and use plain http (labs, an internal chat server). Default: https and public addresses only.
 	AlertAllowPrivate bool
+	SMTPAuth          bool     // platforms may log in (SMTP AUTH through Dovecot) instead of being recognised by IP only (B-019)
+	SMTPAuthFile      string   // password list written for Dovecot (only when SMTPAuth is on)
+	SMTPAuthGroup     string   // group given to that file so the Dovecot auth process can read it (default dovecot; best effort)
+	SMTPAuthSocket    string   // Dovecot auth socket as Postfix sees it (relative to the queue directory) - probed by the health check
+	PostfixQueueDir   string   // Postfix queue directory (to find that socket)
 	LogVerifyDays     int      // the daily self-check re-verifies seals made in the last N days (0 = off)
 	Require2FA        []string // roles that must use two-factor sign-in (default superadmin and admin)
 	HTTPCert          string
@@ -115,6 +120,9 @@ func loadConfig() (*Config, error) {
 		AllowRemoteHooks:  envBool("ALLOW_REMOTE_HOOKS", false),
 		AlertAllowPrivate: envBool("ALERT_ALLOW_PRIVATE_WEBHOOKS", false),
 		LogVerifyDays:     envInt("LOG_VERIFY_DAYS", 2),
+		SMTPAuth:          envBool("SMTP_AUTH", false),
+		SMTPAuthSocket:    env("SMTP_AUTH_SOCKET", "private/aliasbox-auth"),
+		PostfixQueueDir:   env("POSTFIX_QUEUE_DIR", "/var/spool/postfix"),
 		HTTPCert:          env("HTTP_CERT", ""),
 		HTTPKey:           env("HTTP_KEY", ""),
 	}
@@ -136,6 +144,9 @@ func loadConfig() (*Config, error) {
 			c.Require2FA = append(c.Require2FA, r)
 		}
 	}
+	// a directory of its own (default /var/lib/aliasbox-auth): the data directory is private to the service user
+	c.SMTPAuthFile = env("SMTP_AUTH_FILE", filepath.Join(filepath.Dir(filepath.Clean(c.DataDir)), filepath.Base(filepath.Clean(c.DataDir))+"-auth", "smtp-users"))
+	c.SMTPAuthGroup = env("SMTP_AUTH_GROUP", "dovecot")
 	for _, d := range []string{c.DataDir, c.LogDir} {
 		if err := os.MkdirAll(d, 0o750); err != nil {
 			return nil, err

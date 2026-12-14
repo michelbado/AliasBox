@@ -403,10 +403,16 @@ async function users(main) {
 async function sources(main) {
   const box = h('div'), card = h('div', { class: 'card' });
   const n = h('input'), c = h('input', { placeholder: '203.0.113.5, 10.0.0.0/24' });
+  async function showLogin(id) {
+    const r = await api('POST', '/sources/' + id + '/login');
+    box.replaceChildren(secretBox('SMTP login', [['user name', r.user], ['password', r.password]]), h('p', { class: 'mut' }, 'Give these to the platform: SMTP server = this host, port 25 (or the SSL port), STARTTLS first, then AUTH PLAIN or LOGIN. The login works from any address. The password cannot be shown again.'));
+    await load();
+  }
   async function load() {
     const d = await api('GET', '/sources');
-    card.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Allowed IPs', 'Abuse limits', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, d.items.map(x => h('tr', {},
+    card.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, (d.smtp_auth ? ['Name', 'Allowed IPs', 'SMTP login', 'Abuse limits', 'Status', ''] : ['Name', 'Allowed IPs', 'Abuse limits', 'Status', '']).map(x => h('th', {}, x)))), h('tbody', {}, d.items.map(x => h('tr', {},
       h('td', {}, x.name), h('td', { class: 'mono' }, x.cidrs),
+      d.smtp_auth && h('td', {}, x.has_login ? [h('span', { class: 'mono' }, x.smtp_user), ' ', h('button', { class: 'sec', on: { click: guard(box, async () => { if (confirm('Create a new password for ' + x.name + '? The old one stops working at once.')) await showLogin(x.id); }) } }, 'New password'), ' ', h('button', { class: 'danger', on: { click: guard(box, async () => { if (confirm('Remove the login of ' + x.name + '? It can then send only from its allowed IPs.')) { await api('DELETE', '/sources/' + x.id + '/login'); await load(); } }) } }, 'Remove')] : h('button', { class: 'sec', on: { click: guard(box, () => showLogin(x.id)) } }, 'Create login')),
       h('td', {}, x.limit_mode === 'none' ? h('span', { class: 'tag ok' }, 'never limited') : [h('span', { class: 'tag ' + (x.limit_mode === 'enforce' ? 'warn' : 'mut') }, x.limit_mode === 'enforce' ? 'enforced' : 'alert only'), ' ' + (x.limit_per_minute ? x.limit_per_minute + '/min ' : '') + (x.limit_per_hour ? x.limit_per_hour + '/hour' : ''), h('div', { class: 'mut' }, 'now: ' + x.recipients_last_minute + '/min, ' + x.recipients_last_hour + '/hour')]),
       h('td', {}, h('span', { class: 'tag ' + (x.disabled ? 'bad' : 'ok') }, x.disabled ? 'disabled' : 'active')),
       h('td', { class: 'acts' },

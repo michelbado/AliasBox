@@ -20,7 +20,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o aliasbox .
 
 # 3. user, directories, config skeleton
 id aliasbox &>/dev/null || useradd --system --home /var/lib/aliasbox --shell /usr/sbin/nologin aliasbox
-install -d -o aliasbox -g aliasbox -m 750 /var/lib/aliasbox /var/log/aliasbox
+install -d -o aliasbox -g aliasbox -m 750 /var/lib/aliasbox /var/log/aliasbox /var/lib/aliasbox-auth   # the last one stays empty unless SMTP login is on
 install -d -o root -g aliasbox -m 2770 /var/log/postfix       # Postfix writes here; AliasBox reads, compresses, expires
 install -d -m 750 -g aliasbox /etc/aliasbox
 install -d -o aliasbox -g aliasbox -m 750 /etc/aliasbox/tls   # certificates: AliasBox must be able to write here so they can be replaced from the UI
@@ -48,6 +48,26 @@ sleep 1
 # 6. Postfix settings from the same env file (idempotent; other settings are left alone)
 set -a; . /etc/aliasbox/aliasbox.env; set +a
 ./deploy/postfix-config.sh
+# 6b. SMTP login for platforms (ALIASBOX_SMTP_AUTH=true): a small auth-only Dovecot of our own. Off: it is stopped and nothing is installed.
+if [ "${ALIASBOX_SMTP_AUTH:-false}" = true ] || [ "${ALIASBOX_SMTP_AUTH:-false}" = 1 ]; then
+  if ! dpkg -s dovecot-core >/dev/null 2>&1; then
+    # keep the stock "dovecot" service (IMAP/POP with default settings) from being started or enabled by the package
+    printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d; chmod +x /usr/sbin/policy-rc.d
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends dovecot-core || { rm -f /usr/sbin/policy-rc.d; exit 1; }
+    rm -f /usr/sbin/policy-rc.d
+    systemctl disable dovecot >/dev/null 2>&1 || true
+  fi
+  # AliasBox writes the password list into /var/lib/aliasbox-auth with group dovecot (it must be a member), Dovecot reads it
+  usermod -aG dovecot aliasbox 2>/dev/null || true
+  chgrp dovecot /var/lib/aliasbox-auth && chmod 2750 /var/lib/aliasbox-auth
+  ./deploy/dovecot-auth.sh /etc/aliasbox/dovecot-auth.conf
+  install -m 644 deploy/aliasbox-auth.service /etc/systemd/system/
+  systemctl daemon-reload
+  systemctl enable aliasbox-auth >/dev/null
+  systemctl restart aliasbox-auth
+elif [ -f /etc/systemd/system/aliasbox-auth.service ]; then
+  systemctl disable --now aliasbox-auth >/dev/null 2>&1 || true
+fi
 systemctl enable postfix aliasbox-logs.timer >/dev/null
 systemctl restart postfix
 systemctl start aliasbox-logs.timer

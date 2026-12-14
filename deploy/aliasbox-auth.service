@@ -1,0 +1,21 @@
+[Unit]
+Description=AliasBox SMTP login service (Dovecot, authentication only)
+Documentation=file:///usr/share/doc/aliasbox/GUIDE.md
+After=network.target
+Before=postfix.service
+ConditionPathExists=/etc/aliasbox/dovecot-auth.conf
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/dovecot -F -c /etc/aliasbox/dovecot-auth.conf
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=aliasbox-auth
+LimitNOFILE=4096
+# Dovecot's master starts as root and drops privileges itself; it only reads the password list and serves one unix socket.
+NoNewPrivileges=false
+PrivateTmp=true
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
