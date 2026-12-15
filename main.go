@@ -43,6 +43,7 @@ type App struct {
 	alertOnce    sync.Once
 	alertEng     *alertEngine      // alert watcher state (alerts.go)
 	abuse        abuseStore        // per-source rate counters (abuse.go)
+	auditArchive auditArchiveState // retention of the admin audit log (auditretention.go)
 	logIdx       logIndexState     // search index of closed log files (logindex.go)
 	searchHook   func(path string) // tests: called for every file a search is about to scan
 	logSeal      logSealer         // tamper evidence for the mail logs (logseal.go)
@@ -129,6 +130,20 @@ func main() {
 		a.act.Close()
 		db.Close()
 		return
+	case "archive-audit": // aliasbox archive-audit   archive the audit rows older than ALIASBOX_AUDIT_RETAIN_DAYS now (nothing happens while a legal hold is on)
+		if a.cfg.AuditRetainDays <= 0 {
+			fmt.Println("ALIASBOX_AUDIT_RETAIN_DAYS is 0: the audit log is kept forever, nothing to archive")
+		} else if h := a.legalHold(); h.On {
+			fmt.Println("legal hold is on: nothing is archived or deleted")
+		} else if n, err := a.archiveAudit(context.Background(), time.Now()); err != nil {
+			log.Fatalf("archive-audit: %v", err)
+		} else {
+			fmt.Printf("%d audit rows archived\n", n)
+		}
+		au.Close()
+		a.act.Close()
+		db.Close()
+		return
 	case "reset-2fa": // aliasbox reset-2fa <username>   (local recovery when the authenticator and the recovery codes are lost, audited)
 		if len(os.Args) < 3 {
 			log.Fatal("usage: aliasbox reset-2fa <username>")
@@ -152,7 +167,7 @@ func main() {
 		}
 		log.Printf("web interface: %s on %s", mode, cfg.HTTPAddr)
 	default:
-		log.Fatalf("unknown command %q (serve | reset-password <user> | reset-2fa <user> | verify-logs [days] | reindex [force] | version)", cmd)
+		log.Fatalf("unknown command %q (serve | reset-password <user> | reset-2fa <user> | verify-logs [days] | reindex [force] | archive-audit | version)", cmd)
 	}
 
 	if len(cfg.Domains) == 0 {
@@ -193,6 +208,7 @@ func main() {
 		log.Printf("SMTP login: password list not written: %v", err)
 	}
 	go a.logSealLoop(ctx)
+	go a.auditArchiveLoop(ctx)
 	go a.logIndexLoop(ctx)
 	go func() { // housekeeping: compress/expire activity logs, drop expired sessions
 		for {

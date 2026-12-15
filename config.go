@@ -54,6 +54,9 @@ type Config struct {
 	PostfixQueueDir   string   // Postfix queue directory (to find that socket)
 	LogIndex          bool     // keep a token index of closed log files to skip them in searches (B-018)
 	LogIndexMBps      int      // read speed limit while building it (MB/s, 0 = none)
+	AuditRetainDays   int      // archive admin-audit rows older than this many days (0 = keep everything, the default)
+	AuditArchiveDir   string   // where the archives go (default DATA/audit-archive; keep it on another disk if you can)
+	AuditLegalHold    bool     // nothing is archived or deleted while this is true (the Audit page can set a hold too)
 	LogVerifyDays     int      // the daily self-check re-verifies seals made in the last N days (0 = off)
 	Require2FA        []string // roles that must use two-factor sign-in (default superadmin and admin)
 	HTTPCert          string
@@ -122,6 +125,8 @@ func loadConfig() (*Config, error) {
 		AllowRemoteHooks:  envBool("ALLOW_REMOTE_HOOKS", false),
 		AlertAllowPrivate: envBool("ALERT_ALLOW_PRIVATE_WEBHOOKS", false),
 		LogVerifyDays:     envInt("LOG_VERIFY_DAYS", 2),
+		AuditRetainDays:   envInt("AUDIT_RETAIN_DAYS", 0),
+		AuditLegalHold:    envBool("AUDIT_LEGAL_HOLD", false),
 		LogIndex:          envBool("LOG_INDEX", true),
 		LogIndexMBps:      envInt("LOG_INDEX_MBPS", 30),
 		SMTPAuth:          envBool("SMTP_AUTH", false),
@@ -151,6 +156,14 @@ func loadConfig() (*Config, error) {
 	// a directory of its own (default /var/lib/aliasbox-auth): the data directory is private to the service user
 	c.SMTPAuthFile = env("SMTP_AUTH_FILE", filepath.Join(filepath.Dir(filepath.Clean(c.DataDir)), filepath.Base(filepath.Clean(c.DataDir))+"-auth", "smtp-users"))
 	c.SMTPAuthGroup = env("SMTP_AUTH_GROUP", "dovecot")
+	c.AuditArchiveDir = env("AUDIT_ARCHIVE_DIR", filepath.Join(c.DataDir, "audit-archive"))
+	if c.AuditRetainDays < 0 {
+		return nil, errors.New("ALIASBOX_AUDIT_RETAIN_DAYS cannot be negative (0 keeps everything)")
+	}
+	// the hourly log seals live in the audit log: they must outlive the log files they vouch for
+	if c.AuditRetainDays > 0 && c.AuditRetainDays < c.RetainDays+7 {
+		return nil, fmt.Errorf("ALIASBOX_AUDIT_RETAIN_DAYS (%d) must be at least ALIASBOX_RETAIN_DAYS + 7 (%d): the seals of the mail logs are kept in the audit log", c.AuditRetainDays, c.RetainDays+7)
+	}
 	for _, d := range []string{c.DataDir, c.LogDir} {
 		if err := os.MkdirAll(d, 0o750); err != nil {
 			return nil, err

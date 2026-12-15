@@ -35,7 +35,7 @@ func newAuditor(db *DB) (*Auditor, error) {
 	a := &Auditor{db: db, ch: make(chan Event, 20000), stop: make(chan struct{}), done: make(chan struct{})}
 	err := db.r.QueryRow(`SELECT hash FROM audit ORDER BY id DESC LIMIT 1`).Scan(&a.last)
 	if err != nil {
-		a.last = "genesis"
+		_, a.last = db.anchor() // no rows left (all archived): the chain continues from the last archived row
 	}
 	go a.run()
 	return a, nil
@@ -153,6 +153,9 @@ type VerifyResult struct {
 	BadID    int64  `json:"bad_id,omitempty"`
 	Message  string `json:"message"`
 	LastHash string `json:"last_hash"`
+	// retention (auditretention.go): rows moved to the archive files, and whether those files still lead to the anchor
+	ArchivedRows int64          `json:"archived_rows,omitempty"`
+	Archive      *archiveVerify `json:"archive,omitempty"`
 }
 
 // Verify walks the whole chain in order.
@@ -162,7 +165,7 @@ func (a *Auditor) Verify() (VerifyResult, error) {
 		return VerifyResult{}, err
 	}
 	defer rows.Close()
-	prev := "genesis"
+	_, prev := a.db.anchor() // after archiving, the first remaining row continues from the last archived row
 	var n int64
 	for rows.Next() {
 		var id, ts int64

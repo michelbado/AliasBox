@@ -98,6 +98,7 @@ header, strict CSP, API keys stored hashed and shown once, real addresses encryp
 | queue: read / retry+cancel | x / x | x / x | x / | | |
 | activity feed, log search | x | x | x (masked, exact terms only) | | |
 | audit log, verify chain | x | | x | | |
+| legal hold on the audit log | x | | | | |
 | users, sources, API keys, trusted login addresses, certificates | x | | | | |
 | own two-factor sign-in (set up, recovery codes) | x (required) | x (required) | x (optional) | not applicable | not applicable |
 | alerts: read / change settings and recipients | x / x | x / x | x (addresses masked) / | | |
@@ -135,6 +136,8 @@ everywhere, including log search and the queue view, and can search logs only by
 | **Service log** | Errors, 5xx lines, start/stop | journald | journald | journald settings |
 | **Admin audit** | Logins and failures, every change, denied requests, log searches, reveals. SHA-256 hash chain, tamper check in the UI. Failed/blocked logins are rate-limited in the audit (5 rows per address per 10 min, 100 per minute overall; the rest is counted and summarised in one `auth.failures_suppressed` row) so unauthenticated callers cannot grow it | **none** (SQLite) | no | **never** (archive policy is B-006) |
 | Database | | none | no | never |
+
+**Audit log retention (B-006).** By default the admin audit log is kept forever (`ALIASBOX_AUDIT_RETAIN_DAYS=0`). Set it to a number of days and entries older than that are **archived**, once a day (first run 5 minutes after start; `aliasbox archive-audit` runs it now): written in order, with their hashes, to compressed files `audit-<first id>-<last id>.jsonl.gz` in `ALIASBOX_AUDIT_ARCHIVE_DIR` (default `DATA/audit-archive`, put it on another disk or back it up), read back and checked, and only then deleted from the database. The chain stays verifiable: the hash of the last archived row is kept as the *anchor* in the database, the remaining rows must continue from it, and the archive files must lead from the very first row to exactly that anchor, so **Verify integrity** checks both parts ("N rows in the database, M archived rows verified"). Archiving refuses to touch a chain that does not verify, never deletes without a verified archive file, and survives being interrupted. The value must be at least `ALIASBOX_RETAIN_DAYS` + 7 (the hourly seals of the mail logs live in the audit log and must outlive the logs). **Legal hold**: while it is on, nothing is archived or deleted. A superadmin sets and lifts it on the Audit page (a reason is required and kept in the audit log), or the server environment sets `ALIASBOX_AUDIT_LEGAL_HOLD=true` (which the page cannot lift). Honest limit: the anchor sits in the same database as the chain, so someone who can rewrite the database can forge it (the archive files, kept elsewhere, expose that; B-040 is about keeping the latest hash outside the database). Mail logs are not affected: they follow `ALIASBOX_RETAIN_DAYS`.
 
 `ALIASBOX_RETAIN_DAYS` (default **90**) is also the furthest back a search may go. `ALIASBOX_COMPRESS_AFTER_DAYS` (default **3**):
 recent days stay plain text because ripgrep reads plain files about 10x faster than gzip. There is no size-based limit: at the full
@@ -182,6 +185,9 @@ crit < 5% or 1 GB. Host CPU, memory, network and disk IOPS are not collected: ru
 | `SMTP_AUTH_ALLOW_PLAIN` | `false` | Labs only: offer AUTH without TLS. |
 | `LOG_INDEX` | `true` | Keep the token index of closed log files that lets searches skip files (see Log search index in section 4). |
 | `LOG_INDEX_MBPS` | `30` | Read speed limit while building the index (MB/s, 0 = none). |
+| `AUDIT_RETAIN_DAYS` | `0` | Archive admin-audit entries older than this many days (0 = keep forever; otherwise at least `RETAIN_DAYS` + 7). |
+| `AUDIT_ARCHIVE_DIR` | `DATA/audit-archive` | Where the audit archives go. |
+| `AUDIT_LEGAL_HOLD` | `false` | `true`: nothing is archived or deleted (the Audit page can set a hold too). |
 | `LOG_VERIFY_DAYS` | `2` | The daily self-check re-verifies log seals made in the last N days (0 = off). |
 | `2FA_REQUIRED_ROLES` | `superadmin,admin` | Roles that must use two-factor sign-in (comma separated: `superadmin`, `admin`, `auditor`) or `none`. Others may still enable it themselves. |
 | `ALERT_ALLOW_PRIVATE_WEBHOOKS` | `false` | Alert webhooks must be `https://` and point at public addresses. Set this to allow plain `http://` and private/local addresses (a lab, an internal chat server). |
@@ -213,7 +219,7 @@ All under `/api/v1`, `Authorization: Bearer abk_...` or the UI session cookie (s
 |---|---|
 | Session | `POST /auth/login` (answers `mfa_required` + `mfa_token` when the user has two-factor), `POST /auth/login/2fa`, `GET /me/2fa`, `POST /me/2fa/setup|enable|disable|recovery-codes`, `POST /users/{id}/2fa/reset` (superadmin), `POST /auth/logout`, `GET /session`, `GET /me`, `POST /me/password` |
 | Clients | `GET/POST /clients`, `POST /clients/bulk`, `GET/PATCH/DELETE /clients/{id}`, `GET/POST /clients/{id}/aliases`, `PATCH/DELETE /aliases/{id}` |
-| Logs | `GET /logs/verify?days=N` (seal check, `audit:verify`), `GET /logs/search`, `GET /activity`, `GET /audit`, `GET /audit/verify` |
+| Logs | `GET /logs/verify?days=N` (seal check, `audit:verify`), `GET /logs/search`, `GET /activity`, `GET /audit`, `GET /audit/verify`, `GET /audit/status`, `PUT /audit/hold` (superadmin) |
 | Queue | `GET /queue`, `POST /queue/{id}/retry`, `POST /queue/{id}/cancel` |
 | Admin | `/users`, `/sources` (also `POST/DELETE /sources/{id}/login`: create or replace / remove a source's SMTP login), `/apikeys`, `/trusted-logins`, `/certificates` (superadmin) |
 | Alerts | `GET/PUT /alerts/settings`, `GET/POST /alerts/recipients`, `PATCH/DELETE /alerts/recipients/{id}`, `POST /alerts/recipients/{id}/test`, `GET /alerts/history` (admin; auditor read-only) |

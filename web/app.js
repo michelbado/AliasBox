@@ -330,10 +330,26 @@ async function auditView(kind) {
     notice(box, r.message + (r.expired ? ' · ' + r.expired + ' removed by retention (normal)' : '') + (r.unsealed ? ' · ' + r.unsealed + ' closed files not sealed yet' : ''), r.ok);
     if (!r.ok) box.append(h('table', {}, h('tbody', {}, r.problems.map(p => h('tr', {}, h('td', {}, h('span', { class: 'tag bad' }, p.status)), h('td', { class: 'mono' }, p.name), h('td', { class: 'mut' }, p.detail))))));
   }) } }, 'Verify mail logs');
+  // retention: what is archived, and the legal hold (only the audit log of the admin actions; the mail logs have their own retention)
+  const policy = h('div', { class: 'mut' });
+  async function drawPolicy() {
+    if (kind !== 'audit') return;
+    const st = await api('GET', '/audit/status');
+    const hold = st.legal_hold || {};
+    policy.replaceChildren(h('p', {}, st.retain_days ? 'Entries older than ' + st.retain_days + ' days are archived to files (the chain stays verifiable).' : 'Nothing is ever deleted from this log (no retention set).',
+      st.archived_rows ? ' ' + st.archived_rows.toLocaleString() + ' entries archived, up to ' + fmt(st.archived_until) + '.' : ''),
+      hold.on ? h('div', { class: 'msg warn' }, 'LEGAL HOLD is on: nothing is archived or deleted. Reason: ' + hold.reason + (hold.by ? ' (set by ' + hold.by + ')' : '') + (hold.source === 'environment' ? ' [set in the server environment]' : '')) : null,
+      st.can_hold && hold.source !== 'environment' ? h('button', { class: 'sec', on: { click: guard(box, async () => {
+        if (hold.on) { if (!confirm('Lift the legal hold? Archiving resumes at its next run.')) return; await api('PUT', '/audit/hold', { on: false }); }
+        else { const r = prompt('Legal hold: nothing will be archived or deleted until you lift it. Reason (kept in the audit log):'); if (!r) return; await api('PUT', '/audit/hold', { on: true, reason: r }); }
+        await drawPolicy(); await load(true);
+      }) } }, hold.on ? 'Lift legal hold' : 'Set legal hold') : null);
+  }
   const main = $app.querySelector('main');
-  main.replaceChildren(box, h('div', { class: 'card' }, h('h2', {}, 'Administrative audit log'),
+  main.replaceChildren(box, h('div', { class: 'card' }, h('h2', {}, 'Administrative audit log'), policy,
     h('div', { class: 'row' }, lab('Actor', f.actor), lab('Action', f.action), lab('Object', f.object), lab('Contains', f.q), h('button', { on: { click: guard(box, () => load(true)) } }, 'Search'), verify, verifyLogs)),
     h('div', { class: 'card' }, h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'IP', 'Actor', 'Action', 'Object', 'Detail'].map(x => h('th', {}, x)))), body), h('p'), more));
+  await drawPolicy();
   await load(true);
 }
 

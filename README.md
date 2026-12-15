@@ -48,6 +48,10 @@ Speed (4 cores, synthetic Postfix log of ~1 GB/day ≈ 1.3 M mails/day ≈ 54 k 
 
 The **Alerts** page (admin; auditor read-only) switches alert kinds on or off and decides **who receives which kind**: users with an address, free e-mail addresses or webhook URLs, each with their own list of kinds. Alerts fire after two bad checks in a row (30 s apart), repeat as reminders (default 6 h) and announce recovery; state survives restarts; failed deliveries are retried for an hour; history is kept 30 days. E-mail goes out through this server's Postfix and relay, so it may not arrive when those are what is broken: add a webhook recipient for what you cannot miss. Webhooks need https and a public address (`ALIASBOX_ALERT_ALLOW_PRIVATE_WEBHOOKS=true` for labs). API: `/api/v1/alerts/*`.
 
+## Audit log retention and legal hold
+
+The admin audit log is kept forever by default. `ALIASBOX_AUDIT_RETAIN_DAYS=N` archives older entries to compressed files (read back and checked before anything is deleted) while the hash chain stays verifiable through an anchor; a **legal hold** (superadmin, Audit page, or `ALIASBOX_AUDIT_LEGAL_HOLD=true`) stops all archiving and deleting. `aliasbox archive-audit` runs it now. See the guide.
+
 ## Log search index
 
 For every closed log file AliasBox keeps a small Bloom-filter index (keyed hashes, about 1.2% of the log size, safe to delete) of the addresses, IPv4s and queue ids in it, so a search for a whole address/IP/queue id skips the files that cannot contain it; today's files are always scanned and a missing or damaged index only means a slower search with the same result. `ALIASBOX_LOG_INDEX=false` switches it off, `aliasbox reindex [force]` rebuilds it. Measured on 2.4 GB of logs: about 1 s down to a fraction of a second.
