@@ -145,7 +145,7 @@ func TestRealUserSignsInWhileTheNameIsGuessedAndSlotsAreFull(t *testing.T) {
 }
 
 // A flood from ONE address is refused (it holds all its delay slots), other addresses are not affected.
-func TestLoginDelayFloodFromOneAddressIsRefused(t *testing.T) {
+func TestLoginDelayFloodFromOneAddressIsReported(t *testing.T) {
 	l := newLoginLimiter()
 	release := make(chan struct{})
 	l.sleep = func(ctx context.Context, d time.Duration) { <-release }
@@ -300,5 +300,25 @@ func TestLoginThrottleKeepsMFAReserveAndRefund(t *testing.T) {
 	l.refund("mfa|x")
 	if !l.reserve("mfa|x") {
 		t.Fatal("a refund frees a slot")
+	}
+}
+
+// Several people behind one address who sign in at the same moment are not a flood: only an address that has also failed repeatedly is refused.
+func TestSharedAddressWithoutFailuresIsNotRefusedAsAFlood(t *testing.T) {
+	a := newTestApp(t)
+	a.addUser(t, "root", "superadmin", pw1)
+	for i := 0; i < 30; i++ {
+		a.lg.fail("u|root") // the name is being guessed from elsewhere: attempts for it are delayed
+	}
+	a.lg.byIP[netKey("198.51.100.20")] = loginIPSleep // two delayed attempts from this office address are already in flight
+	if code := loginFrom(t, a, "198.51.100.20", "root", pw1); code != 200 {
+		t.Fatalf("a colleague behind the same address with the right password: %d", code)
+	}
+	a.lg.byIP[netKey("198.51.100.20")] = loginIPSleep
+	for i := 0; i < 3; i++ {
+		a.lg.fail("ip|" + netKey("198.51.100.20")) // the same address has failed repeatedly: now it looks like a flood
+	}
+	if code := loginFrom(t, a, "198.51.100.20", "root", pw1); code != 429 {
+		t.Fatalf("an address with several delayed attempts in flight AND repeated failures is refused: %d", code)
 	}
 }

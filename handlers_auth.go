@@ -127,8 +127,10 @@ func (a *App) login(w http.ResponseWriter, r *http.Request, _ *Principal) (any, 
 		// a user name that is being guessed from many addresses is never locked (that would let anyone lock the real user out),
 		// its attempts just wait a little longer the more failures there were
 		if d := a.lg.loginDelay(a.lg.count(kUser)); d > 0 {
-			if _, _, refused := a.lg.wait(r.Context(), lname, nk, d); refused {
-				// this address has several delayed attempts in flight already: a flood from one address, not a person
+			// refused = this address already has several delayed attempts in flight. That alone could be an office behind one address,
+			// so it is only a flood (429) when the address has ALSO failed repeatedly: a flood has failures by definition, a crowd of
+			// people signing in has not.
+			if _, _, refused := a.lg.wait(r.Context(), lname, nk, d); refused && a.lg.count(kIP) >= 3 {
 				return nil, &apiErr{429, "too many sign-in attempts from your address at the moment, try again shortly"}
 			}
 		}
