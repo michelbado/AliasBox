@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -217,7 +218,8 @@ const (
 	loginIPMax      = 20
 	loginWindow     = 15 * time.Minute
 	loginMaxKeys    = 500000
-	loginMaxSleeper = 256 // delayed logins held at the same time (each one only sleeps), beyond that the answer is 429
+	loginMaxSleeper = 256 // delayed logins sleeping at the same time, all names together
+	loginNameSleep  = 16  // ... and for one user name; past either cap an attempt simply goes on WITHOUT the delay, it is never refused
 )
 
 type loginLimiter struct {
@@ -225,11 +227,12 @@ type loginLimiter struct {
 	m        map[string][]time.Time
 	delay    time.Duration // base unit of the growing delay (default 100 ms; tests make it tiny)
 	sleepers int
+	byName   map[string]int
 	sleep    func(ctx context.Context, d time.Duration) // replaceable in tests
 }
 
 func newLoginLimiter() *loginLimiter {
-	return &loginLimiter{m: map[string][]time.Time{}, delay: 100 * time.Millisecond, sleep: ctxSleep}
+	return &loginLimiter{m: map[string][]time.Time{}, byName: map[string]int{}, delay: 100 * time.Millisecond, sleep: ctxSleep}
 }
 
 func ctxSleep(ctx context.Context, d time.Duration) {
@@ -288,24 +291,30 @@ func (l *loginLimiter) loginDelay(n int) time.Duration {
 	return d
 }
 
-// wait sleeps d unless too many logins are already waiting; false = answer 429 instead.
-func (l *loginLimiter) wait(ctx context.Context, d time.Duration) bool {
+// wait delays an attempt for user name key by d (the growing delay). It never refuses: when too many attempts are already
+// sleeping, all together or for this name, the attempt goes on without the delay, so a flood can never turn the delay into a way
+// to keep the real user out. It reports whether it slept.
+func (l *loginLimiter) wait(ctx context.Context, name string, d time.Duration) bool {
 	l.mu.Lock()
-	if l.sleepers >= loginMaxSleeper {
+	if l.sleepers >= loginMaxSleeper || l.byName[name] >= loginNameSleep {
 		l.mu.Unlock()
 		return false
 	}
 	l.sleepers++
+	l.byName[name]++
 	l.mu.Unlock()
 	l.sleep(ctx, d)
 	l.mu.Lock()
 	l.sleepers--
+	if l.byName[name]--; l.byName[name] <= 0 {
+		delete(l.byName, name)
+	}
 	l.mu.Unlock()
 	return true
 }
 
-// prune forgets the keys that have had no failure in the window and keeps the table bounded (an attacker with endless addresses
-// cannot grow it without limit: past loginMaxKeys the oldest keys are dropped). Returns how many keys it removed.
+// prune forgets the keys that have had no failure in the window and keeps the table bounded: if it is still over the cap, the keys
+// with the oldest last failure go, in one sort (not one scan per key). Returns how many keys it removed.
 func (l *loginLimiter) prune() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -315,28 +324,66 @@ func (l *loginLimiter) prune() int {
 			n++
 		}
 	}
-	for len(l.m) > loginMaxKeys {
-		var oldest string
-		var ot time.Time
-		for k, v := range l.m {
-			if oldest == "" || v[len(v)-1].Before(ot) {
-				oldest, ot = k, v[len(v)-1]
-			}
+	if over := len(l.m) - loginMaxKeys; over > 0 {
+		type kv struct {
+			k string
+			t time.Time
 		}
-		delete(l.m, oldest)
-		n++
+		all := make([]kv, 0, len(l.m))
+		for k, v := range l.m {
+			all = append(all, kv{k, v[len(v)-1]})
+		}
+		sort.Slice(all, func(i, j int) bool { return all[i].t.Before(all[j].t) })
+		for _, e := range all[:over] {
+			delete(l.m, e.k)
+			n++
+		}
 	}
 	return n
 }
 
+// hotUsers lists the user names with at least min failures in the window, from all addresses together (for the alert).
+func (l *loginLimiter) hotUsers(min int) map[string]int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := map[string]int{}
+	for k := range l.m {
+		if strings.HasPrefix(k, "u|") {
+			if n := len(l.recent(k)); n >= min {
+				out[k[2:]] = n
+			}
+		}
+	}
+	return out
+}
+
+// netKey is the address as the throttle sees it: an IPv4 address as it is, an IPv6 address as its /64 (one subscriber owns a whole
+// /64, so counting single addresses would let one machine dodge every limit by rotating addresses).
+func netKey(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	a = a.Unmap()
+	if a.Is6() {
+		if p, err := a.Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+	return a.String()
+}
+
 // reserve books an attempt before it is checked (check and booking under one lock, so parallel guesses cannot all slip
-// through); the caller refunds it when the attempt turns out to be right.
+// through); the caller refunds it when the attempt turns out to be right. Used for the two-factor code (per user, on purpose).
 func (l *loginLimiter) reserve(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	v := l.recent(key)
 	if len(v) >= loginPairMax {
 		return false
+	}
+	if v == nil && len(l.m) >= loginMaxKeys {
+		return true // table full: never refuse a sign-in because of our own bookkeeping
 	}
 	l.m[key] = append(v, time.Now())
 	return true
@@ -350,9 +397,13 @@ func (l *loginLimiter) refund(key string) {
 	l.mu.Unlock()
 }
 
+// fail records a failure. At the cap no NEW key is added (the table stays bounded however many addresses an attacker uses;
+// prune clears quiet keys every few minutes).
 func (l *loginLimiter) fail(key string) {
 	l.mu.Lock()
-	l.m[key] = append(l.m[key], time.Now())
+	if _, known := l.m[key]; known || len(l.m) < loginMaxKeys {
+		l.m[key] = append(l.m[key], time.Now())
+	}
 	l.mu.Unlock()
 }
 

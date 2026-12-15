@@ -117,7 +117,8 @@ func (a *App) login(w http.ResponseWriter, r *http.Request, _ *Principal) (any, 
 	}
 	in.Username = shortName(in.Username) // valid usernames are <= 64 bytes; never store or keep more of attacker text
 	ip := a.clientIP(r)
-	kIP, kPair, kUser := "ip|"+ip, "up|"+strings.ToLower(in.Username)+"|"+ip, "u|"+strings.ToLower(in.Username)
+	nk, lname := netKey(ip), strings.ToLower(in.Username) // IPv6 counts per /64
+	kIP, kPair, kUser := "ip|"+nk, "up|"+lname+"|"+nk, "u|"+lname
 	trusted := a.isTrustedLogin(ip) // trusted addresses are never blocked and never cause a block (right credentials still required)
 	if !trusted {
 		if a.lg.blockedAt(kIP, loginIPMax) || a.lg.blockedAt(kPair, loginPairMax) {
@@ -126,8 +127,8 @@ func (a *App) login(w http.ResponseWriter, r *http.Request, _ *Principal) (any, 
 		}
 		// a user name that is being guessed from many addresses is never locked (that would let anyone lock the real user out),
 		// its attempts just wait a little longer the more failures there were
-		if d := a.lg.loginDelay(a.lg.count(kUser)); d > 0 && !a.lg.wait(r.Context(), d) {
-			return nil, &apiErr{429, "too many sign-in attempts at the moment, try again shortly"}
+		if d := a.lg.loginDelay(a.lg.count(kUser)); d > 0 {
+			a.lg.wait(r.Context(), lname, d) // never refuses: past its caps the attempt just goes on without the delay
 		}
 	}
 	var id int64

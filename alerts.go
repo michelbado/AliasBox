@@ -484,6 +484,13 @@ func (a *App) alertObservations(now time.Time) []alertObs {
 	}
 	out = append(out, a.keyChangeObs(now)...)
 	out = append(out, a.abuseObs(now)...)
+	for name, n := range a.lg.hotUsers(50) { // one user name guessed from many addresses: never locked, but somebody should look
+		l := "warn"
+		if n >= 250 {
+			l = "crit"
+		}
+		out = append(out, alertObs{"login_spike", "login_target:" + name, l, fmt.Sprintf("user name %q had %d failed sign-ins in 15 minutes from all addresses together", name, n)})
+	}
 	out = append(out, alertObs{"login_spike", "failed_logins", lvl, fmt.Sprintf("%d failed logins in the last 10 minutes (limit %d)", delta, max)})
 	return out
 }
