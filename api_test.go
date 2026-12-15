@@ -167,14 +167,14 @@ func TestClientSearchModesAndKeysetPaging(t *testing.T) {
 	}
 	cases := map[string]int{
 		"a007@clients.example.test": 1,  // exact masked address
-		"a01":                    10, // alias prefix (a010..a019)
-		"b2@":                    0,  // trailing @ = alias prefix "b2@" matches nothing
-		"ref15":                  10, // ref prefix
-		"name%20ref299":          1,  // name prefix
-		"user042@gmail.com":      1,  // exact real address (blind index)
-		"USER042@GMAIL.COM":      1,  // case-insensitive
-		"user04":                 0,  // real addresses are encrypted: no substring search
-		"zzz":                    0,
+		"a01":                       10, // alias prefix (a010..a019)
+		"b2@":                       0,  // trailing @ = alias prefix "b2@" matches nothing
+		"ref15":                     10, // ref prefix
+		"name%20ref299":             1,  // name prefix
+		"user042@gmail.com":         1,  // exact real address (blind index)
+		"USER042@GMAIL.COM":         1,  // case-insensitive
+		"user04":                    0,  // real addresses are encrypted: no substring search
+		"zzz":                       0,
 	}
 	for q, want := range cases {
 		if got := len(search(q)); got != want {

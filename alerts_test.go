@@ -301,7 +301,7 @@ func TestAlertHTTPAPI(t *testing.T) {
 		{"label": "x", "type": "webhook", "target": "http://hooks.example.com/x"},      // not https
 		{"label": "x", "type": "webhook", "target": "https://127.0.0.1/x"},             // private
 		{"label": "x", "type": "webhook", "target": "https://u:p@hooks.example.com/x"}, // credentials in the URL
-		{"label": "x", "type": "email", "target": "someone@clients.example.test"},         // our own domain
+		{"label": "x", "type": "email", "target": "someone@clients.example.test"},      // our own domain
 		{"label": "x", "type": "email", "target": "not an address"},
 		{"label": "x", "type": "email", "target": "a@email.local", "kinds": []string{"zzz"}},
 		{"label": "x", "type": "user", "user_id": 1}, // the user has no address yet

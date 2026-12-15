@@ -45,8 +45,8 @@ func TestSocketmapReplies(t *testing.T) {
 		"alias empty@clients.example.test":  "OK " + discardAddr,                    // nothing to forward to -> discard
 		"alias nobody@clients.example.test": "NOTFOUND ",
 		"alias @clients.example.test":       "NOTFOUND ", // never a catch-all
-		"alias one@other.example":        "NOTFOUND ", // foreign domain
-		"alias nodomain":                 "NOTFOUND ",
+		"alias one@other.example":           "NOTFOUND ", // foreign domain
+		"alias nodomain":                    "NOTFOUND ",
 		"other one@clients.example.test":    "PERM unknown map",
 	}
 	for req, want := range cases {
