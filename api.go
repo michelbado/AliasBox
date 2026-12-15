@@ -219,7 +219,8 @@ const (
 	loginWindow     = 15 * time.Minute
 	loginMaxKeys    = 500000
 	loginMaxSleeper = 256 // delayed logins sleeping at the same time, all names together
-	loginNameSleep  = 16  // ... and for one user name; past either cap an attempt simply goes on WITHOUT the delay, it is never refused
+	loginNameSleep  = 16  // ... and for one user name; past either cap an attempt simply goes on WITHOUT the delay
+	loginIPSleep    = 2   // delayed attempts in flight from one address (one person has one): a flood from a single address is refused (429)
 )
 
 type loginLimiter struct {
@@ -229,11 +230,12 @@ type loginLimiter struct {
 	delay    time.Duration          // base unit of the growing delay (default 100 ms; tests make it tiny)
 	sleepers int
 	byName   map[string]int
+	byIP     map[string]int
 	sleep    func(ctx context.Context, d time.Duration) // replaceable in tests
 }
 
 func newLoginLimiter() *loginLimiter {
-	return &loginLimiter{m: map[string][]time.Time{}, mfa: map[string][]time.Time{}, byName: map[string]int{}, delay: 100 * time.Millisecond, sleep: ctxSleep}
+	return &loginLimiter{m: map[string][]time.Time{}, mfa: map[string][]time.Time{}, byName: map[string]int{}, byIP: map[string]int{}, delay: 100 * time.Millisecond, sleep: ctxSleep}
 }
 
 func ctxSleep(ctx context.Context, d time.Duration) {
@@ -292,17 +294,25 @@ func (l *loginLimiter) loginDelay(n int) time.Duration {
 	return d
 }
 
-// wait delays an attempt for a user name by d (the growing delay). When too many attempts are already sleeping, all together or
-// for this name, it reports capped instead of sleeping; the caller then lets an attempt from a clean address through without the
-// delay (the real user) and refuses one from an address that has already failed (the flood that filled the slots).
-func (l *loginLimiter) wait(ctx context.Context, name string, d time.Duration) (slept, capped bool) {
+// wait delays an attempt for a user name by d (the growing delay).
+//   - refused: this address already has loginIPSleep delayed attempts in flight, so it is flooding: the caller answers 429. A person
+//     has one attempt at a time; the real user is never refused because of somebody else's flood.
+//   - capped: all delay slots (all names together, or this name's) are taken: the attempt goes on WITHOUT the delay, whoever it is
+//     from, so filling the slots can never keep the real user out.
+//   - slept: it waited d.
+func (l *loginLimiter) wait(ctx context.Context, name, ip string, d time.Duration) (slept, capped, refused bool) {
 	l.mu.Lock()
+	if l.byIP[ip] >= loginIPSleep {
+		l.mu.Unlock()
+		return false, false, true
+	}
 	if l.sleepers >= loginMaxSleeper || l.byName[name] >= loginNameSleep {
 		l.mu.Unlock()
-		return false, true
+		return false, true, false
 	}
 	l.sleepers++
 	l.byName[name]++
+	l.byIP[ip]++
 	l.mu.Unlock()
 	l.sleep(ctx, d)
 	l.mu.Lock()
@@ -310,8 +320,11 @@ func (l *loginLimiter) wait(ctx context.Context, name string, d time.Duration) (
 	if l.byName[name]--; l.byName[name] <= 0 {
 		delete(l.byName, name)
 	}
+	if l.byIP[ip]--; l.byIP[ip] <= 0 {
+		delete(l.byIP, ip)
+	}
 	l.mu.Unlock()
-	return true, false
+	return true, false, false
 }
 
 // prune forgets the keys that have had no failure in the window and keeps the table bounded: if it is still over the cap, the keys

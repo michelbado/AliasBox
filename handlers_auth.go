@@ -127,9 +127,9 @@ func (a *App) login(w http.ResponseWriter, r *http.Request, _ *Principal) (any, 
 		// a user name that is being guessed from many addresses is never locked (that would let anyone lock the real user out),
 		// its attempts just wait a little longer the more failures there were
 		if d := a.lg.loginDelay(a.lg.count(kUser)); d > 0 {
-			if _, capped := a.lg.wait(r.Context(), lname, d); capped && (a.lg.count(kIP) > 0 || a.lg.count(kPair) > 0) {
-				// all delay slots are taken: an address that has already failed is turned away, a clean one goes on without the delay
-				return nil, &apiErr{429, "too many sign-in attempts at the moment, try again shortly"}
+			if _, _, refused := a.lg.wait(r.Context(), lname, nk, d); refused {
+				// this address has several delayed attempts in flight already: a flood from one address, not a person
+				return nil, &apiErr{429, "too many sign-in attempts from your address at the moment, try again shortly"}
 			}
 		}
 	}

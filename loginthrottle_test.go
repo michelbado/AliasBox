@@ -93,7 +93,10 @@ func TestLoginDelayHasCaps(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := 0; i < loginNameSleep; i++ {
 		wg.Add(1)
-		go func() { defer wg.Done(); l.wait(context.Background(), "root", time.Second) }()
+		go func(i int) {
+			defer wg.Done()
+			l.wait(context.Background(), "root", fmt.Sprintf("10.0.0.%d", i), time.Second)
+		}(i)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -106,13 +109,13 @@ func TestLoginDelayHasCaps(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	start := time.Now()
-	if slept, capped := l.wait(context.Background(), "root", time.Hour); slept || !capped || time.Since(start) > time.Second {
-		t.Fatal("past the per-name cap the attempt must not sleep: it is reported as capped at once")
+	if slept, capped, refused := l.wait(context.Background(), "root", "10.9.9.9", time.Hour); slept || !capped || refused || time.Since(start) > time.Second {
+		t.Fatal("past the per-name cap the attempt must not sleep and must not be refused: it is reported as capped at once")
 	}
 	if !func() bool { // another name is not affected by root's sleepers
 		go func() { time.Sleep(50 * time.Millisecond); close(release) }()
-		slept, capped := l.wait(context.Background(), "someone-else", time.Hour)
-		return slept && !capped
+		slept, capped, refused := l.wait(context.Background(), "someone-else", "10.9.9.9", time.Hour)
+		return slept && !capped && !refused
 	}() {
 		t.Fatal("another user name must still get its (own) delay")
 	}
@@ -133,9 +136,44 @@ func TestRealUserSignsInWhileTheNameIsGuessedAndSlotsAreFull(t *testing.T) {
 	if code := loginFrom(t, a, "198.51.100.77", "root", pw1); code != 200 {
 		t.Fatalf("the real user with the right password: %d", code)
 	}
-	a.lg.fail("ip|198.51.100.99") // an address that has failed before
-	if code := loginFrom(t, a, "198.51.100.99", "root", pw1); code != 429 {
-		t.Fatalf("with every slot taken an address that already failed is refused: %d", code)
+	// even an address that failed once (a typo) is not refused because the slots are full
+	a.lg.fail("ip|198.51.100.99")
+	a.lg.fail("up|root|198.51.100.99")
+	if code := loginFrom(t, a, "198.51.100.99", "root", pw1); code != 200 {
+		t.Fatalf("a real user who mistyped once while the slots are full: %d", code)
+	}
+}
+
+// A flood from ONE address is refused (it holds all its delay slots), other addresses are not affected.
+func TestLoginDelayFloodFromOneAddressIsRefused(t *testing.T) {
+	l := newLoginLimiter()
+	release := make(chan struct{})
+	l.sleep = func(ctx context.Context, d time.Duration) { <-release }
+	var wg sync.WaitGroup
+	for i := 0; i < loginIPSleep; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); l.wait(context.Background(), "root", "203.0.113.5", time.Second) }()
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		l.mu.Lock()
+		n := l.byIP["203.0.113.5"]
+		l.mu.Unlock()
+		if n == loginIPSleep || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, _, refused := l.wait(context.Background(), "root", "203.0.113.5", time.Second); !refused {
+		t.Fatal("a third delayed attempt from the same address must be refused")
+	}
+	go func() { time.Sleep(30 * time.Millisecond); close(release) }()
+	if slept, capped, refused := l.wait(context.Background(), "root", "203.0.113.77", time.Second); !slept || capped || refused {
+		t.Fatalf("another address is not affected: slept=%v capped=%v refused=%v", slept, capped, refused)
+	}
+	wg.Wait()
+	if _, _, refused := l.wait(context.Background(), "root", "203.0.113.5", time.Microsecond); refused {
+		t.Fatal("after its attempts finished the address may try again")
 	}
 }
 
