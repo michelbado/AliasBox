@@ -85,9 +85,8 @@ func TestLoginDelayShape(t *testing.T) {
 	}
 }
 
-// Delayed logins only sleep, there is a cap on how many sleep at once, and past the cap an attempt goes on WITHOUT the delay:
-// the delay can never become a way to refuse the real user.
-func TestLoginDelayNeverRefusesAnAttempt(t *testing.T) {
+// Delayed logins only sleep, and there is a cap on how many sleep at once.
+func TestLoginDelayHasCaps(t *testing.T) {
 	l := newLoginLimiter()
 	release := make(chan struct{})
 	l.sleep = func(ctx context.Context, d time.Duration) { <-release }
@@ -107,19 +106,21 @@ func TestLoginDelayNeverRefusesAnAttempt(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	start := time.Now()
-	if l.wait(context.Background(), "root", time.Hour) || time.Since(start) > time.Second {
-		t.Fatal("past the per-name cap the attempt must continue at once, without the delay")
+	if slept, capped := l.wait(context.Background(), "root", time.Hour); slept || !capped || time.Since(start) > time.Second {
+		t.Fatal("past the per-name cap the attempt must not sleep: it is reported as capped at once")
 	}
 	if !func() bool { // another name is not affected by root's sleepers
 		go func() { time.Sleep(50 * time.Millisecond); close(release) }()
-		return l.wait(context.Background(), "someone-else", time.Hour)
+		slept, capped := l.wait(context.Background(), "someone-else", time.Hour)
+		return slept && !capped
 	}() {
 		t.Fatal("another user name must still get its (own) delay")
 	}
 	wg.Wait()
 }
 
-// The real user gets in, with the right password, while the name is guessed from everywhere and all delay slots are taken.
+// While the name is guessed from everywhere and every delay slot is taken, the real user (a clean address) still gets in with the
+// right password, and an address that has already failed is turned away (429).
 func TestRealUserSignsInWhileTheNameIsGuessedAndSlotsAreFull(t *testing.T) {
 	a := newTestApp(t)
 	a.addUser(t, "root", "superadmin", pw1)
@@ -131,6 +132,10 @@ func TestRealUserSignsInWhileTheNameIsGuessedAndSlotsAreFull(t *testing.T) {
 	}
 	if code := loginFrom(t, a, "198.51.100.77", "root", pw1); code != 200 {
 		t.Fatalf("the real user with the right password: %d", code)
+	}
+	a.lg.fail("ip|198.51.100.99") // an address that has failed before
+	if code := loginFrom(t, a, "198.51.100.99", "root", pw1); code != 429 {
+		t.Fatalf("with every slot taken an address that already failed is refused: %d", code)
 	}
 }
 
@@ -167,23 +172,35 @@ func TestLoginThrottleHotUsersAndBoundedFail(t *testing.T) {
 	if h["root"] != 60 || len(h) != 1 {
 		t.Fatalf("hot users: %v", h)
 	}
-	// a flood of new keys cannot grow the table: at the cap only known keys are counted
+	// a flood of new keys cannot grow the table, and the newest failures are always recorded (the oldest tenth goes first)
 	m := map[string][]time.Time{}
-	now := time.Now()
+	old := time.Now().Add(-10 * time.Minute)
 	for i := 0; i < loginMaxKeys; i++ {
-		m[fmt.Sprintf("k%d", i)] = []time.Time{now}
+		m[fmt.Sprintf("k%d", i)] = []time.Time{old.Add(time.Duration(i) * time.Microsecond)}
 	}
 	l.m = m
 	l.fail("ip|brand-new")
-	if _, ok := l.m["ip|brand-new"]; ok || len(l.m) != loginMaxKeys {
-		t.Fatalf("a new key at the cap must not be added: %d", len(l.m))
+	if len(l.m["ip|brand-new"]) != 1 || len(l.m) > loginMaxKeys {
+		t.Fatalf("a new failure must be recorded at the cap and the table stay bounded: %d keys", len(l.m))
 	}
-	l.fail("k5")
-	if len(l.m["k5"]) != 2 {
-		t.Fatal("a known key keeps counting at the cap")
+	if _, ok := l.m["k0"]; ok {
+		t.Fatal("the oldest keys are the ones dropped")
 	}
-	if !l.reserve("mfa|new") {
-		t.Fatal("the two-factor reserve must never refuse because the table is full")
+	if _, ok := l.m[fmt.Sprintf("k%d", loginMaxKeys-1)]; !ok {
+		t.Fatal("recent keys stay")
+	}
+	// the two-factor limit has a table of its own: a full or flooded main table can neither refuse nor free it
+	l2 := newLoginLimiter()
+	for i := 0; i < loginMaxKeys; i++ {
+		l2.m[fmt.Sprintf("junk%d", i)] = []time.Time{time.Now()}
+	}
+	for i := 0; i < loginPairMax; i++ {
+		if !l2.reserve("mfa|boss") {
+			t.Fatalf("reserve %d", i)
+		}
+	}
+	if l2.reserve("mfa|boss") {
+		t.Fatal("a full main table must not make the two-factor limit fail open")
 	}
 }
 

@@ -47,10 +47,9 @@ func (a *App) registerRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET "+v+"/logs/verify", a.route("audit:verify", a.logsVerifyHandler))
 	m.HandleFunc("GET "+v+"/bounces", a.route("logs:search", a.listBounces))
 	m.HandleFunc("GET "+v+"/audit", a.route("audit:read", a.queryAudit))
-	m.HandleFunc("GET "+v+"/audit/verify", a.route("audit:verify", func(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {
-		res, err := a.audit.Verify()
-		return res, err
-	}))
+	m.HandleFunc("GET "+v+"/audit/status", a.route("audit:read", a.auditStatus))
+	m.HandleFunc("PUT "+v+"/audit/hold", a.route("audit:hold", a.auditSetHold))
+	m.HandleFunc("GET "+v+"/audit/verify", a.route("audit:verify", a.auditVerifyHandler))
 
 	m.HandleFunc("GET "+v+"/queue", a.route("queue:read", a.listQueue))
 	m.HandleFunc("POST "+v+"/queue/{id}/retry", a.route("queue:write", a.queueRetry))
@@ -128,7 +127,10 @@ func (a *App) login(w http.ResponseWriter, r *http.Request, _ *Principal) (any, 
 		// a user name that is being guessed from many addresses is never locked (that would let anyone lock the real user out),
 		// its attempts just wait a little longer the more failures there were
 		if d := a.lg.loginDelay(a.lg.count(kUser)); d > 0 {
-			a.lg.wait(r.Context(), lname, d) // never refuses: past its caps the attempt just goes on without the delay
+			if _, capped := a.lg.wait(r.Context(), lname, d); capped && (a.lg.count(kIP) > 0 || a.lg.count(kPair) > 0) {
+				// all delay slots are taken: an address that has already failed is turned away, a clean one goes on without the delay
+				return nil, &apiErr{429, "too many sign-in attempts at the moment, try again shortly"}
+			}
 		}
 	}
 	var id int64

@@ -318,7 +318,7 @@ func TestTwoFactorParallelGuessesAreLimited(t *testing.T) {
 		a.newHTTP(t).do("POST", "/api/v1/auth/login/2fa", map[string]string{"mfa_token": o["mfa_token"].(string), "code": "222222"})
 	}
 	a.lg.mu.Lock()
-	k := len(a.lg.m["mfa|jane.doe"])
+	k := len(a.lg.mfa["mfa|jane.doe"])
 	a.lg.mu.Unlock()
 	if k > 8 {
 		t.Fatalf("per-user attempts booked: %d (limit 8)", k)

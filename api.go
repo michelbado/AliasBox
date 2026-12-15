@@ -25,7 +25,7 @@ var webFS embed.FS
 
 var rolePerms = map[string]map[string]bool{
 	"superadmin": {"clients:read": true, "clients:reveal": true, "clients:write": true, "queue:read": true, "queue:write": true,
-		"activity:read": true, "logs:search": true, "audit:read": true, "audit:verify": true, "users:manage": true, "sources:manage": true, "keys:manage": true, "stats:read": true, "health:read": true, "metrics:read": true, "trusted:manage": true, "certs:manage": true, "alerts:manage": true, "alerts:read": true},
+		"activity:read": true, "logs:search": true, "audit:read": true, "audit:verify": true, "users:manage": true, "sources:manage": true, "keys:manage": true, "stats:read": true, "health:read": true, "metrics:read": true, "trusted:manage": true, "certs:manage": true, "alerts:manage": true, "alerts:read": true, "audit:hold": true},
 	"admin": {"clients:read": true, "clients:reveal": true, "clients:write": true, "queue:read": true, "queue:write": true,
 		"activity:read": true, "logs:search": true, "stats:read": true, "health:read": true, "alerts:manage": true, "alerts:read": true},
 	"auditor":     {"clients:read": true, "queue:read": true, "activity:read": true, "logs:search": true, "audit:read": true, "audit:verify": true, "stats:read": true, "health:read": true, "alerts:read": true},
@@ -225,14 +225,15 @@ const (
 type loginLimiter struct {
 	mu       sync.Mutex
 	m        map[string][]time.Time
-	delay    time.Duration // base unit of the growing delay (default 100 ms; tests make it tiny)
+	mfa      map[string][]time.Time // two-factor codes, keyed by real user names (bounded by the number of users): never subject to the cap
+	delay    time.Duration          // base unit of the growing delay (default 100 ms; tests make it tiny)
 	sleepers int
 	byName   map[string]int
 	sleep    func(ctx context.Context, d time.Duration) // replaceable in tests
 }
 
 func newLoginLimiter() *loginLimiter {
-	return &loginLimiter{m: map[string][]time.Time{}, byName: map[string]int{}, delay: 100 * time.Millisecond, sleep: ctxSleep}
+	return &loginLimiter{m: map[string][]time.Time{}, mfa: map[string][]time.Time{}, byName: map[string]int{}, delay: 100 * time.Millisecond, sleep: ctxSleep}
 }
 
 func ctxSleep(ctx context.Context, d time.Duration) {
@@ -291,14 +292,14 @@ func (l *loginLimiter) loginDelay(n int) time.Duration {
 	return d
 }
 
-// wait delays an attempt for user name key by d (the growing delay). It never refuses: when too many attempts are already
-// sleeping, all together or for this name, the attempt goes on without the delay, so a flood can never turn the delay into a way
-// to keep the real user out. It reports whether it slept.
-func (l *loginLimiter) wait(ctx context.Context, name string, d time.Duration) bool {
+// wait delays an attempt for a user name by d (the growing delay). When too many attempts are already sleeping, all together or
+// for this name, it reports capped instead of sleeping; the caller then lets an attempt from a clean address through without the
+// delay (the real user) and refuses one from an address that has already failed (the flood that filled the slots).
+func (l *loginLimiter) wait(ctx context.Context, name string, d time.Duration) (slept, capped bool) {
 	l.mu.Lock()
 	if l.sleepers >= loginMaxSleeper || l.byName[name] >= loginNameSleep {
 		l.mu.Unlock()
-		return false
+		return false, true
 	}
 	l.sleepers++
 	l.byName[name]++
@@ -310,7 +311,7 @@ func (l *loginLimiter) wait(ctx context.Context, name string, d time.Duration) b
 		delete(l.byName, name)
 	}
 	l.mu.Unlock()
-	return true
+	return true, false
 }
 
 // prune forgets the keys that have had no failure in the window and keeps the table bounded: if it is still over the cap, the keys
@@ -325,17 +326,21 @@ func (l *loginLimiter) prune() int {
 		}
 	}
 	if over := len(l.m) - loginMaxKeys; over > 0 {
-		type kv struct {
-			k string
-			t time.Time
+		l.evictLocked(over)
+		n += over
+	}
+	// two-factor keys of users that have been quiet for a window
+	for k := range l.mfa {
+		cut := time.Now().Add(-loginWindow)
+		quiet := true
+		for _, t := range l.mfa[k] {
+			if t.After(cut) {
+				quiet = false
+				break
+			}
 		}
-		all := make([]kv, 0, len(l.m))
-		for k, v := range l.m {
-			all = append(all, kv{k, v[len(v)-1]})
-		}
-		sort.Slice(all, func(i, j int) bool { return all[i].t.Before(all[j].t) })
-		for _, e := range all[:over] {
-			delete(l.m, e.k)
+		if quiet {
+			delete(l.mfa, k)
 			n++
 		}
 	}
@@ -374,37 +379,62 @@ func netKey(ip string) string {
 }
 
 // reserve books an attempt before it is checked (check and booking under one lock, so parallel guesses cannot all slip
-// through); the caller refunds it when the attempt turns out to be right. Used for the two-factor code (per user, on purpose).
+// through); the caller refunds it when the attempt turns out to be right. Used for the two-factor code, per real user name, in a
+// table of its own: it is bounded by the number of users and cannot be pushed out or filled by junk keys.
 func (l *loginLimiter) reserve(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	v := l.recent(key)
+	cut := time.Now().Add(-loginWindow)
+	v := l.mfa[key][:0]
+	for _, t := range l.mfa[key] {
+		if t.After(cut) {
+			v = append(v, t)
+		}
+	}
 	if len(v) >= loginPairMax {
+		l.mfa[key] = v
 		return false
 	}
-	if v == nil && len(l.m) >= loginMaxKeys {
-		return true // table full: never refuse a sign-in because of our own bookkeeping
-	}
-	l.m[key] = append(v, time.Now())
+	l.mfa[key] = append(v, time.Now())
 	return true
 }
 
 func (l *loginLimiter) refund(key string) {
 	l.mu.Lock()
-	if n := len(l.m[key]); n > 0 {
-		l.m[key] = l.m[key][:n-1]
+	if n := len(l.mfa[key]); n > 0 {
+		l.mfa[key] = l.mfa[key][:n-1]
 	}
 	l.mu.Unlock()
 }
 
-// fail records a failure. At the cap no NEW key is added (the table stays bounded however many addresses an attacker uses;
-// prune clears quiet keys every few minutes).
+// fail records a failure. At the cap the oldest tenth of the keys is dropped first (one sort), so the newest failures, which are the
+// ones that matter, are always recorded and the table cannot grow without bound.
 func (l *loginLimiter) fail(key string) {
 	l.mu.Lock()
-	if _, known := l.m[key]; known || len(l.m) < loginMaxKeys {
-		l.m[key] = append(l.m[key], time.Now())
+	if _, known := l.m[key]; !known && len(l.m) >= loginMaxKeys {
+		l.evictLocked(loginMaxKeys / 10)
 	}
+	l.m[key] = append(l.m[key], time.Now())
 	l.mu.Unlock()
+}
+
+// evictLocked removes the n keys with the oldest last failure.
+func (l *loginLimiter) evictLocked(n int) {
+	type kv struct {
+		k string
+		t time.Time
+	}
+	all := make([]kv, 0, len(l.m))
+	for k, v := range l.m {
+		all = append(all, kv{k, v[len(v)-1]})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].t.Before(all[j].t) })
+	if n > len(all) {
+		n = len(all)
+	}
+	for _, e := range all[:n] {
+		delete(l.m, e.k)
+	}
 }
 
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("dummy-password-for-timing"), 12)
