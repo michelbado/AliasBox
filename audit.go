@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -75,18 +76,64 @@ func (a *Auditor) rowVerifiesAs(id int64) (keyed, plain, exists bool) {
 	return chainMAC(a.key, prev, ts, kind, actor, ip, action, object, detail) == hash, chainHash(prev, ts, kind, actor, ip, action, object, detail) == hash, true
 }
 
+func (a *Auditor) witnessMarkerOK() bool {
+	return hmac.Equal([]byte(a.db.metaGet(metaWitnessInit)), []byte(macKeyedFromString(a.key, "witness_init")))
+}
+
+// storeBoundary writes the boundary with its tag and, if there is none, the initial anchor record with its marker.
+func (a *Auditor) storeBoundary(kf int64) error {
+	for k, v := range map[string]string{metaKeyedFrom: strconv.FormatInt(kf, 10), metaKeyedFromMAC: macKeyedFrom(a.key, kf)} {
+		if _, err := a.db.w.Exec(`INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *Auditor) initWitness() {
+	if a.witnessMarkerOK() {
+		return
+	}
+	if a.db.metaGet(metaAnchorN) == "" && a.db.metaGet(metaAnchorLine) == "" && a.db.metaGet(metaAnchorMAC) == "" {
+		for k, v := range map[string]string{metaAnchorN: "0", metaAnchorLine: "", metaAnchorMAC: anchorWitnessMAC(a.key, 0, "")} {
+			a.db.w.Exec(`INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
+		}
+	}
+	a.db.w.Exec(`INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, metaWitnessInit, macKeyedFromString(a.key, "witness_init"))
+}
+
+// AdoptLegacyBoundary is the explicit operator action (aliasbox adopt-audit-boundary) for a database that an earlier version keyed
+// without tagging the boundary: it adopts the boundary only if the chain proves it (see boundaryAdoptable).
+func (a *Auditor) AdoptLegacyBoundary() (int64, error) {
+	kf, _ := strconv.ParseInt(a.db.metaGet(metaKeyedFrom), 10, 64)
+	if kf == 0 {
+		return 0, fmt.Errorf("no keyed-chain boundary is stored")
+	}
+	if hmac.Equal([]byte(a.db.metaGet(metaKeyedFromMAC)), []byte(macKeyedFrom(a.key, kf))) {
+		return kf, fmt.Errorf("the boundary (entry #%d) is already authenticated", kf)
+	}
+	var maxID int64
+	a.db.r.QueryRow(`SELECT COALESCE(MAX(id),0) FROM audit`).Scan(&maxID)
+	if !a.boundaryAdoptable(kf, maxID) {
+		return kf, fmt.Errorf("the chain does not prove entry #%d as the boundary (or this is not a database from an earlier version): it is NOT adopted", kf)
+	}
+	if err := a.storeBoundary(kf); err != nil {
+		return kf, err
+	}
+	a.initWitness()
+	return kf, nil
+}
+
 // boundaryAdoptable: may an unauthenticated boundary (written by an earlier version) be adopted? Only if the chain proves it: the
 // boundary is not beyond the next entry, entry kf (when it exists) is really keyed, and entry kf-1 exists and is really plain.
 // Anything else (rows missing, a number past the end, a keyed entry before the boundary) is treated as tampering. It is also refused
 // once the database holds the anchor witness: a version that wrote that also wrote the authenticated boundary.
 func (a *Auditor) boundaryAdoptable(kf, maxID int64) bool {
-	if kf < 1 || kf > maxID+1 || a.db.metaGet(metaAnchorMAC) != "" {
+	if kf < 1 || kf > maxID || a.db.metaGet(metaAnchorMAC) != "" || a.witnessMarkerOK() {
 		return false
 	}
-	if kf <= maxID {
-		if k, _, ok := a.rowVerifiesAs(kf); !ok || !k {
-			return false
-		}
+	if k, _, ok := a.rowVerifiesAs(kf); !ok || !k {
+		return false
 	}
 	if kf > 1 {
 		if _, p, ok := a.rowVerifiesAs(kf - 1); !ok || !p {
@@ -114,14 +161,7 @@ func newAuditor(db *DB, key []byte) (*Auditor, error) {
 	upgraded := false
 	var problem string
 	if len(key) > 0 {
-		setMeta := func(kf int64) error {
-			for k, v := range map[string]string{metaKeyedFrom: strconv.FormatInt(kf, 10), metaKeyedFromMAC: macKeyedFrom(key, kf)} {
-				if _, err := db.w.Exec(`INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
+		setMeta := a.storeBoundary
 		kf, _ := strconv.ParseInt(db.metaGet(metaKeyedFrom), 10, 64)
 		mac := db.metaGet(metaKeyedFromMAC)
 		var rowsLeft int64
@@ -129,11 +169,10 @@ func newAuditor(db *DB, key []byte) (*Auditor, error) {
 		switch {
 		case kf != 0 && hmac.Equal([]byte(mac), []byte(macKeyedFrom(key, kf))):
 			// the boundary is authentic
-		case kf != 0 && mac == "" && a.boundaryAdoptable(kf, maxID):
-			// a database upgraded by an earlier version, before the boundary was authenticated: adopt it, the chain agrees with it
-			if err := setMeta(kf); err != nil {
-				return nil, err
-			}
+		case kf != 0 && mac == "" && !a.witnessMarkerOK():
+			// a database keyed by an earlier version, before the boundary carried a tag. It is NOT adopted automatically (that would
+			// let a deleted tag pass as legacy): the operator confirms it with `aliasbox adopt-audit-boundary`, which checks the chain
+			problem = fmt.Sprintf("the keyed-chain boundary (entry #%d) has no authentication tag, as written by an earlier version: run `aliasbox adopt-audit-boundary` once on the server to confirm it", kf)
 		case kf != 0:
 			problem = fmt.Sprintf("the keyed-chain boundary stored in the database (entry #%d) is not the one this server wrote: it was moved by somebody with write access to the database", kf)
 		case rowsLeft > 0 && func() bool { k, _, ok := a.rowVerifiesAs(maxID); return ok && k }():
@@ -159,14 +198,10 @@ func newAuditor(db *DB, key []byte) (*Auditor, error) {
 		}
 		a.keyedFrom = kf
 		// the record of how many anchors exist is initialised (n=0) the first time, together with a marker that says it exists: a
-		// record that is missing while the marker is there was deleted (auditanchor.go)
-		if !hmac.Equal([]byte(db.metaGet(metaWitnessInit)), []byte(macKeyedFromString(key, "witness_init"))) {
-			if db.metaGet(metaAnchorN) == "" && db.metaGet(metaAnchorLine) == "" && db.metaGet(metaAnchorMAC) == "" {
-				for k, v := range map[string]string{metaAnchorN: "0", metaAnchorLine: "", metaAnchorMAC: anchorWitnessMAC(key, 0, "")} {
-					db.w.Exec(`INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
-				}
-			}
-			db.w.Exec(`INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, metaWitnessInit, macKeyedFromString(key, "witness_init"))
+		// record that is missing while the marker is there was deleted (auditanchor.go); anchors written later are also logged in the
+		// keyed chain itself, which contradicts a record that was reset or replayed
+		if problem == "" || !strings.Contains(problem, "no authentication tag") {
+			a.initWitness()
 		}
 	}
 	if problem != "" {

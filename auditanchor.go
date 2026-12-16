@@ -99,9 +99,15 @@ func (a *App) writeAuditAnchor(now time.Time) (anchorLine, bool, error) {
 	if !ok {
 		return anchorLine{}, false, nil
 	}
+	// an anchor entry (logged below) is not new activity: anchoring only because of it would write a line every hour for ever
+	var newestAction string
+	a.db.r.QueryRow(`SELECT action FROM audit WHERE id=?`, id).Scan(&newestAction)
 	lines, raws, err := readAnchorLines(a.cfg.AuditAnchorFile)
 	if err != nil {
 		return anchorLine{}, false, fmt.Errorf("the anchor file cannot be read: %w", err)
+	}
+	if newestAction == "audit.anchor" && len(lines) > 0 {
+		return lines[len(lines)-1], false, nil
 	}
 	var prev string
 	if n := len(lines); n > 0 {
@@ -124,7 +130,11 @@ func (a *App) writeAuditAnchor(now time.Time) (anchorLine, bool, error) {
 	if err := f.Sync(); err != nil {
 		return l, true, err
 	}
-	a.recordAnchorWitness(l.N, sha256s(line))
+	lh := sha256s(line)
+	a.recordAnchorWitness(l.N, lh)
+	// ...and in the keyed chain: without the key nobody can remove or rewrite that entry, and the numbers in it only grow, so a record
+	// that is later reset, rolled back or replayed (also across a restart) is contradicted by the chain itself
+	a.audit.LogSync(Event{Kind: "admin", Actor: "system", IP: "-", Action: "audit.anchor", Object: "audit", Detail: map[string]any{"n": l.N, "line": lh, "anchored_id": id}})
 	return l, true, nil
 }
 
@@ -182,7 +192,22 @@ func (a *App) verifyAuditAnchors() anchorVerify {
 		a.anchorMem.mu.Lock()
 		memN, memLine := a.anchorMem.n, a.anchorMem.line
 		a.anchorMem.mu.Unlock()
+		// what the chain itself says: the newest anchor entry (keyed, so it cannot be removed or rewritten without the key)
+		var chainN int64
+		var chainLine string
+		var det string
+		if a.db.r.QueryRow(`SELECT detail FROM audit WHERE action='audit.anchor' ORDER BY id DESC LIMIT 1`).Scan(&det) == nil {
+			var d struct {
+				N    int64  `json:"n"`
+				Line string `json:"line"`
+			}
+			if json.Unmarshal([]byte(det), &d) == nil {
+				chainN, chainLine = d.N, d.Line
+			}
+		}
 		switch {
+		case chainN > 0 && (wn < chainN || (wn == chainN && wl != chainLine) || int64(len(lines)) < chainN):
+			problem("the audit log records that at least %d anchors were written, but the anchor record holds %d and the file %d: the record or the file was reset, rolled back or cut", chainN, wn, len(lines))
 		case rawN == "" && wl == "" && wm == "" && (markerOK || memN > 0):
 			problem("the record of how many anchors exist was removed from the database")
 		case rawN == "" && wl == "" && wm == "":

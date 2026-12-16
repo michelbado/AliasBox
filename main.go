@@ -180,6 +180,20 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	case "adopt-audit-boundary": // aliasbox adopt-audit-boundary   confirm the keyed-chain boundary written by an earlier version (checks the chain first)
+		kf, err := au.AdoptLegacyBoundary()
+		if err != nil {
+			fmt.Println("not adopted:", err)
+			au.Close()
+			a.act.Close()
+			db.Close()
+			os.Exit(1)
+		}
+		fmt.Printf("the keyed-chain boundary (entry #%d) is now authenticated; restart the service\n", kf)
+		au.Close()
+		a.act.Close()
+		db.Close()
+		return
 	case "reset-2fa": // aliasbox reset-2fa <username>   (local recovery when the authenticator and the recovery codes are lost, audited)
 		if len(os.Args) < 3 {
 			log.Fatal("usage: aliasbox reset-2fa <username>")
@@ -203,7 +217,7 @@ func main() {
 		}
 		log.Printf("web interface: %s on %s", mode, cfg.HTTPAddr)
 	default:
-		log.Fatalf("unknown command %q (serve | reset-password <user> | reset-2fa <user> | verify-logs [days] | reindex [force] | archive-audit | anchor-audit | verify-audit-anchor <id> <hash> [keyed-from] | version)", cmd)
+		log.Fatalf("unknown command %q (serve | reset-password <user> | reset-2fa <user> | verify-logs [days] | reindex [force] | archive-audit | anchor-audit | verify-audit-anchor <id> <hash> [keyed-from] | adopt-audit-boundary | version)", cmd)
 	}
 
 	if len(cfg.Domains) == 0 {

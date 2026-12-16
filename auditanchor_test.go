@@ -444,11 +444,20 @@ func TestKeyedBoundaryCannotBeMovedOrRemoved(t *testing.T) {
 	logN(e, 6, "e")
 	e.db.w.Exec(`DELETE FROM meta WHERE k IN (?,?,?,?,?)`, metaKeyedFromMAC, metaAnchorN, metaAnchorLine, metaAnchorMAC, metaWitnessInit) // what an earlier version left behind
 	ne := restart(t, e)
-	if v, _ := ne.Verify(); !v.OK {
-		t.Fatalf("a consistent boundary without a MAC is adopted: %+v", v)
+	if v, _ := ne.Verify(); v.OK || !strings.Contains(v.Message, "adopt-audit-boundary") {
+		t.Fatalf("an untagged boundary is flagged, not adopted by itself: %+v", v)
+	}
+	if kf, err := ne.AdoptLegacyBoundary(); err != nil || kf != 1 {
+		t.Fatalf("the explicit adoption of a boundary the chain proves: %d %v", kf, err)
 	}
 	if e.db.metaGet(metaKeyedFromMAC) == "" {
 		t.Fatal("adopting must store the MAC")
+	}
+	if v, _ := restart(t, e).Verify(); !v.OK {
+		t.Fatalf("after the adoption and a restart: %+v", v)
+	}
+	if _, err := ne.AdoptLegacyBoundary(); err == nil {
+		t.Fatal("adopting twice must say it is already authenticated")
 	}
 	f, _ := anchorApp(t)
 	logN(f, 6, "f")
@@ -457,6 +466,9 @@ func TestKeyedBoundaryCannotBeMovedOrRemoved(t *testing.T) {
 	nf := restart(t, f)
 	if v, _ := nf.Verify(); v.OK {
 		t.Fatalf("an inconsistent boundary without a MAC must not be adopted: %+v", v)
+	}
+	if _, err := nf.AdoptLegacyBoundary(); err == nil {
+		t.Fatal("the explicit command must refuse a boundary the chain does not prove")
 	}
 }
 
@@ -475,7 +487,9 @@ func TestAnchorWitnessCatchesAMissingEmptiedCutOrReplacedAnchorFile(t *testing.T
 	has := func(a *App, want string) {
 		t.Helper()
 		v := a.verifyAuditAnchors()
-		if v.OK || !strings.Contains(strings.Join(v.Problems, " "), want) {
+		all := strings.Join(v.Problems, " ")
+		// the keyed chain itself (it records every anchor) may notice first, with its own wording
+		if v.OK || (!strings.Contains(all, want) && !strings.Contains(all, "audit log records that at least")) {
 			t.Fatalf("want a problem containing %q, got %+v", want, v)
 		}
 	}
@@ -606,6 +620,9 @@ func TestBoundaryAdoptionIsStrict(t *testing.T) {
 		if v, _ := na.Verify(); v.OK {
 			t.Errorf("%s: must not be adopted: %+v", name, v)
 		}
+		if _, err := na.AdoptLegacyBoundary(); err == nil {
+			t.Errorf("%s: the explicit command must refuse it as well", name)
+		}
 	}
 	refused("a boundary far beyond the last entry", func(a *App) { a.db.w.Exec(`UPDATE meta SET v='500' WHERE k=?`, metaKeyedFrom) })
 	refused("a boundary right after the last entry while the last entries are keyed", func(a *App) { a.db.w.Exec(`UPDATE meta SET v='7' WHERE k=?`, metaKeyedFrom) })
@@ -627,7 +644,9 @@ func TestAnchorRecordRemovalAndRollbackAreDetected(t *testing.T) {
 	has := func(a *App, want string) {
 		t.Helper()
 		v := a.verifyAuditAnchors()
-		if v.OK || !strings.Contains(strings.Join(v.Problems, " "), want) {
+		all := strings.Join(v.Problems, " ")
+		// the keyed chain itself (it records every anchor) may notice first, with its own wording
+		if v.OK || (!strings.Contains(all, want) && !strings.Contains(all, "audit log records that at least")) {
 			t.Fatalf("want a problem containing %q, got %+v", want, v)
 		}
 	}
@@ -669,4 +688,65 @@ func TestAnchorRecordRemovalAndRollbackAreDetected(t *testing.T) {
 	}
 	os.WriteFile(c.cfg.AuditAnchorFile, oldFile, 0o640)
 	has(c, "rolled back or replaced")
+}
+
+// B-040 review: anchors are logged in the keyed chain, so a record that is reset or replayed (also across a restart) is contradicted.
+func TestAnchorsLoggedInTheChainContradictAResetOrReplayedRecord(t *testing.T) {
+	a, _ := anchorApp(t)
+	logN(a, 2, "c1")
+	a.writeAuditAnchor(time.Now())
+	oldMeta := map[string]string{metaAnchorN: a.db.metaGet(metaAnchorN), metaAnchorLine: a.db.metaGet(metaAnchorLine), metaAnchorMAC: a.db.metaGet(metaAnchorMAC)}
+	oldFile, _ := os.ReadFile(a.cfg.AuditAnchorFile)
+	for i := 2; i <= 3; i++ {
+		logN(a, 2, fmt.Sprintf("c%d", i))
+		a.writeAuditAnchor(time.Now().Add(time.Duration(i) * time.Hour))
+	}
+	var n int
+	a.db.r.QueryRow(`SELECT COUNT(*) FROM audit WHERE action='audit.anchor'`).Scan(&n)
+	if n != 3 {
+		t.Fatalf("every anchor must be an entry of the chain: %d", n)
+	}
+	if v := a.verifyAuditAnchors(); !v.OK {
+		t.Fatalf("an intact log: %+v", v)
+	}
+	// a normal restart changes nothing
+	a.anchorMem = anchorMem{}
+	restart(t, a)
+	if v := a.verifyAuditAnchors(); !v.OK {
+		t.Fatalf("after a restart: %+v", v)
+	}
+	// the old (valid) record put back with the matching short file, and the process restarted so that it remembers nothing
+	for k, v := range oldMeta {
+		a.db.w.Exec(`UPDATE meta SET v=? WHERE k=?`, v, k)
+	}
+	os.WriteFile(a.cfg.AuditAnchorFile, oldFile, 0o640)
+	a.anchorMem = anchorMem{}
+	v := a.verifyAuditAnchors()
+	if v.OK || !strings.Contains(strings.Join(v.Problems, " "), "records that at least 3 anchors") {
+		t.Fatalf("a replayed record must be contradicted by the chain: %+v", v)
+	}
+	// the record and its marker deleted, the file kept, the server restarted (which re-initialises the record at 0)
+	b, _ := anchorApp(t)
+	for i := 0; i < 3; i++ {
+		logN(b, 2, "d")
+		b.writeAuditAnchor(time.Now().Add(time.Duration(i) * time.Hour))
+	}
+	b.db.w.Exec(`DELETE FROM meta WHERE k IN (?,?,?,?)`, metaAnchorN, metaAnchorLine, metaAnchorMAC, metaWitnessInit)
+	restart(t, b)
+	b.anchorMem = anchorMem{}
+	if v := b.verifyAuditAnchors(); v.OK || !strings.Contains(strings.Join(v.Problems, " "), "records that at least 3 anchors") {
+		t.Fatalf("a re-initialised record must be contradicted by the chain: %+v", v)
+	}
+	// an anchor entry alone is not new activity: no endless anchoring
+	c, _ := anchorApp(t)
+	logN(c, 2, "e")
+	c.writeAuditAnchor(time.Now())
+	lines1, _, _ := readAnchorLines(c.cfg.AuditAnchorFile)
+	for i := 1; i <= 3; i++ {
+		c.writeAuditAnchor(time.Now().Add(time.Duration(i) * time.Hour))
+	}
+	lines2, _, _ := readAnchorLines(c.cfg.AuditAnchorFile)
+	if len(lines2) != len(lines1) {
+		t.Fatalf("anchors must not chase their own entries: %d -> %d lines", len(lines1), len(lines2))
+	}
 }
