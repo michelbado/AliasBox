@@ -22,7 +22,7 @@ func newTestApp(t *testing.T) *App {
 	if err != nil {
 		t.Fatal(err)
 	}
-	au, _ := newAuditor(db)
+	au, _ := newAuditor(db, newKeys(cfg.MasterKey).audit)
 	a := &App{cfg: cfg, db: db, keys: newKeys(cfg.MasterKey), audit: au, lg: newLoginLimiter(), cnt: newCounters()}
 	a.src = &Sources{db: db}
 	a.act = newActLog(cfg.LogDir, a.cnt)

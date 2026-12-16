@@ -335,6 +335,16 @@ try:
     codes = [send("mask1@notify.maskdomain.local", f"free{i}")[0] for i in range(6)]
     check("with mode none the same source is never limited", codes == [250] * 6, codes)
 
+    # --- B-040: the audit anchor leaves the server by real mail (Postfix -> relay), and "Verify integrity" shows the keyed chain
+    code, ra = api("POST", "/alerts/recipients", {"type": "email", "label": "Witness", "target": "witness1@email.local", "kinds": ["audit_anchor"]})
+    check("audit anchor: a recipient chooses the daily anchor copy", code == 200, ra)
+    code, snd = api("POST", "/audit/anchor/send")
+    check("audit anchor: send now reports one recipient", code == 200 and snd.get("sent") is True and snd.get("recipients") == 1, snd)
+    check("audit anchor: the message reaches the relay for that recipient", wait(lambda: any("witness1@email.local" in l for l in relay_lines()), 40), relay_lines()[-3:])
+    code, vv = api("GET", "/audit/verify")
+    check("audit verify reports the keyed chain and its anchors", code == 200 and vv.get("ok") is True and vv.get("keyed_from") == 1, vv)
+    api("DELETE", f"/alerts/recipients/{ra.get('id')}")
+
     # --- throughput through real Postfix
     api("PATCH", f"/clients/{c2['id']}", {"disabled": False})
     N, T = 3000, 10; n0 = len(relay_lines()); t0 = time.time(); errs = []

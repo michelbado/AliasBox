@@ -28,7 +28,7 @@ import (
 //
 // A file is identified by the hash of its first 256 bytes ("head"), not by its name, because Postfix renames its log
 // when it rotates. What cannot be detected: lines appended after a seal by someone who can write the file (they are
-// covered by the next hourly seal), and a rewrite of the audit database itself (B-040).
+// covered by the next hourly seal), and a rewrite of the whole server including the audit chain (B-040: keyed chain, anchors, off-server copy).
 
 const sealHeadBytes = 256
 

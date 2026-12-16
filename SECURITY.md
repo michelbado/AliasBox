@@ -14,4 +14,4 @@ AliasBox is a mail-masking gateway: Postfix does the SMTP work and a Go service 
 
 ## Status of the project
 
-The project is young and has not had an independent security audit. The known open items are listed openly in [BACKLOG.md](BACKLOG.md), for example the audit chain being a plain SHA-256 chain that someone with write access to the database could rewrite, and the installer not yet being tested on a clean host. Only the latest commit on `main` is supported.
+The project is young and has not had an independent security audit. The known open items are listed openly in [BACKLOG.md](BACKLOG.md), for example the installer not yet being tested on a clean host. The admin audit log is a keyed hash chain anchored locally and, once an off-server recipient is configured, off the server: someone who controls the whole server can still forge the chain and the local anchor file, and only the off-server copies expose that. Only the latest commit on `main` is supported.

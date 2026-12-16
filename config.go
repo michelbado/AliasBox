@@ -46,21 +46,23 @@ type Config struct {
 	// unless the operator explicitly accepts a remote Postfix.
 	AllowRemoteHooks bool
 	// Alert webhooks may point at private/local addresses and use plain http (labs, an internal chat server). Default: https and public addresses only.
-	AlertAllowPrivate bool
-	SMTPAuth          bool     // sending systems may log in (SMTP AUTH through Dovecot) instead of being recognised by IP only (B-019)
-	SMTPAuthFile      string   // password list written for Dovecot (only when SMTPAuth is on)
-	SMTPAuthGroup     string   // group given to that file so the Dovecot auth process can read it (default dovecot; best effort)
-	SMTPAuthSocket    string   // Dovecot auth socket as Postfix sees it (relative to the queue directory) - probed by the health check
-	PostfixQueueDir   string   // Postfix queue directory (to find that socket)
-	LogIndex          bool     // keep a token index of closed log files to skip them in searches (B-018)
-	LogIndexMBps      int      // read speed limit while building it (MB/s, 0 = none)
-	AuditRetainDays   int      // archive admin-audit rows older than this many days (0 = keep everything, the default)
-	AuditArchiveDir   string   // where the archives go (default DATA/audit-archive; keep it on another disk if you can)
-	AuditLegalHold    bool     // nothing is archived or deleted while this is true (the Audit page can set a hold too)
-	LogVerifyDays     int      // the daily self-check re-verifies seals made in the last N days (0 = off)
-	Require2FA        []string // roles that must use two-factor sign-in (default superadmin and admin)
-	HTTPCert          string
-	HTTPKey           string
+	AlertAllowPrivate    bool
+	SMTPAuth             bool     // sending systems may log in (SMTP AUTH through Dovecot) instead of being recognised by IP only (B-019)
+	SMTPAuthFile         string   // password list written for Dovecot (only when SMTPAuth is on)
+	SMTPAuthGroup        string   // group given to that file so the Dovecot auth process can read it (default dovecot; best effort)
+	SMTPAuthSocket       string   // Dovecot auth socket as Postfix sees it (relative to the queue directory) - probed by the health check
+	PostfixQueueDir      string   // Postfix queue directory (to find that socket)
+	LogIndex             bool     // keep a token index of closed log files to skip them in searches (B-018)
+	LogIndexMBps         int      // read speed limit while building it (MB/s, 0 = none)
+	AuditRetainDays      int      // archive admin-audit rows older than this many days (0 = keep everything, the default)
+	AuditArchiveDir      string   // where the archives go (default DATA/audit-archive; keep it on another disk if you can)
+	AuditAnchorFile      string   // append-only file of audit anchors (id + hash), one line per hour when something new was logged
+	AuditAnchorSendHours int      // send the newest anchor off the server to the alert recipients every N hours (0 = never)
+	AuditLegalHold       bool     // nothing is archived or deleted while this is true (the Audit page can set a hold too)
+	LogVerifyDays        int      // the daily self-check re-verifies seals made in the last N days (0 = off)
+	Require2FA           []string // roles that must use two-factor sign-in (default superadmin and admin)
+	HTTPCert             string
+	HTTPKey              string
 
 	// How the web UI/API is protected (see httpExposure): own certificate, a TLS-terminating proxy in front, or plain HTTP.
 	HTTPBehindProxy bool   // a proxy in front terminates HTTPS and talks plain HTTP to us
@@ -98,42 +100,43 @@ func envBool(k string, def bool) bool {
 
 func loadConfig() (*Config, error) {
 	c := &Config{
-		DataDir:           env("DATA", "/var/lib/aliasbox"),
-		HTTPAddr:          env("HTTP_ADDR", "0.0.0.0:8080"),
-		Hostname:          env("HOSTNAME", "aliasbox.local"),
-		SMTPCheck:         env("SMTP_CHECK", "127.0.0.1:25"),
-		SMTPSAddr:         env("SMTPS_PORT", ""),
-		SMTPTLSCert:       env("SMTP_TLS_CERT", ""),
-		SMTPTLSKey:        env("SMTP_TLS_KEY", ""),
-		MapAddr:           env("MAP_ADDR", "127.0.0.1:9001"),
-		PolicyAddr:        env("POLICY_ADDR", "127.0.0.1:9002"),
-		LogDir:            env("LOG_DIR", "/var/log/aliasbox"),
-		EnvelopeFrom:      strings.ToLower(strings.TrimSpace(env("ENVELOPE_FROM", ""))),
-		MailLog:           env("MAIL_LOG", "/var/log/postfix/mail.log"),
-		RetainDays:        envInt("RETAIN_DAYS", 90),
-		CompressAfter:     envInt("COMPRESS_AFTER_DAYS", 3),
-		SearchSecs:        envInt("SEARCH_TIMEOUT", 45),
-		SearchBin:         env("SEARCH_BIN", "rg"),
-		PostfixConfigDir:  env("POSTFIX_CONFIG_DIR", ""),
-		PostfixSudo:       envBool("POSTFIX_SUDO", false),
-		HTTPBehindProxy:   envBool("BEHIND_PROXY", false),
-		AllowPlainHTTP:    envBool("ALLOW_PLAIN_HTTP", false),
-		HTTPMinTLS:        env("HTTP_TLS_MIN", ""),
-		HTTPTLSPQ:         env("HTTP_TLS_PQ", ""),
-		TrustProxy:        envBool("TRUST_PROXY", false),
-		TrustedProxies:    env("TRUSTED_PROXIES", "127.0.0.1,::1"),
-		AllowRemoteHooks:  envBool("ALLOW_REMOTE_HOOKS", false),
-		AlertAllowPrivate: envBool("ALERT_ALLOW_PRIVATE_WEBHOOKS", false),
-		LogVerifyDays:     envInt("LOG_VERIFY_DAYS", 2),
-		AuditRetainDays:   envInt("AUDIT_RETAIN_DAYS", 0),
-		AuditLegalHold:    envBool("AUDIT_LEGAL_HOLD", false),
-		LogIndex:          envBool("LOG_INDEX", true),
-		LogIndexMBps:      envInt("LOG_INDEX_MBPS", 30),
-		SMTPAuth:          envBool("SMTP_AUTH", false),
-		SMTPAuthSocket:    env("SMTP_AUTH_SOCKET", "private/aliasbox-auth"),
-		PostfixQueueDir:   env("POSTFIX_QUEUE_DIR", "/var/spool/postfix"),
-		HTTPCert:          env("HTTP_CERT", ""),
-		HTTPKey:           env("HTTP_KEY", ""),
+		DataDir:              env("DATA", "/var/lib/aliasbox"),
+		HTTPAddr:             env("HTTP_ADDR", "0.0.0.0:8080"),
+		Hostname:             env("HOSTNAME", "aliasbox.local"),
+		SMTPCheck:            env("SMTP_CHECK", "127.0.0.1:25"),
+		SMTPSAddr:            env("SMTPS_PORT", ""),
+		SMTPTLSCert:          env("SMTP_TLS_CERT", ""),
+		SMTPTLSKey:           env("SMTP_TLS_KEY", ""),
+		MapAddr:              env("MAP_ADDR", "127.0.0.1:9001"),
+		PolicyAddr:           env("POLICY_ADDR", "127.0.0.1:9002"),
+		LogDir:               env("LOG_DIR", "/var/log/aliasbox"),
+		EnvelopeFrom:         strings.ToLower(strings.TrimSpace(env("ENVELOPE_FROM", ""))),
+		MailLog:              env("MAIL_LOG", "/var/log/postfix/mail.log"),
+		RetainDays:           envInt("RETAIN_DAYS", 90),
+		CompressAfter:        envInt("COMPRESS_AFTER_DAYS", 3),
+		SearchSecs:           envInt("SEARCH_TIMEOUT", 45),
+		SearchBin:            env("SEARCH_BIN", "rg"),
+		PostfixConfigDir:     env("POSTFIX_CONFIG_DIR", ""),
+		PostfixSudo:          envBool("POSTFIX_SUDO", false),
+		HTTPBehindProxy:      envBool("BEHIND_PROXY", false),
+		AllowPlainHTTP:       envBool("ALLOW_PLAIN_HTTP", false),
+		HTTPMinTLS:           env("HTTP_TLS_MIN", ""),
+		HTTPTLSPQ:            env("HTTP_TLS_PQ", ""),
+		TrustProxy:           envBool("TRUST_PROXY", false),
+		TrustedProxies:       env("TRUSTED_PROXIES", "127.0.0.1,::1"),
+		AllowRemoteHooks:     envBool("ALLOW_REMOTE_HOOKS", false),
+		AlertAllowPrivate:    envBool("ALERT_ALLOW_PRIVATE_WEBHOOKS", false),
+		LogVerifyDays:        envInt("LOG_VERIFY_DAYS", 2),
+		AuditRetainDays:      envInt("AUDIT_RETAIN_DAYS", 0),
+		AuditLegalHold:       envBool("AUDIT_LEGAL_HOLD", false),
+		AuditAnchorSendHours: envInt("AUDIT_ANCHOR_SEND_HOURS", 24),
+		LogIndex:             envBool("LOG_INDEX", true),
+		LogIndexMBps:         envInt("LOG_INDEX_MBPS", 30),
+		SMTPAuth:             envBool("SMTP_AUTH", false),
+		SMTPAuthSocket:       env("SMTP_AUTH_SOCKET", "private/aliasbox-auth"),
+		PostfixQueueDir:      env("POSTFIX_QUEUE_DIR", "/var/spool/postfix"),
+		HTTPCert:             env("HTTP_CERT", ""),
+		HTTPKey:              env("HTTP_KEY", ""),
 	}
 	// A Secure cookie is never accepted by a browser over plain HTTP, so acknowledged plain HTTP (labs) turns it off by default;
 	// an explicit ALIASBOX_COOKIE_SECURE always wins.
@@ -157,6 +160,10 @@ func loadConfig() (*Config, error) {
 	c.SMTPAuthFile = env("SMTP_AUTH_FILE", filepath.Join(filepath.Dir(filepath.Clean(c.DataDir)), filepath.Base(filepath.Clean(c.DataDir))+"-auth", "smtp-users"))
 	c.SMTPAuthGroup = env("SMTP_AUTH_GROUP", "dovecot")
 	c.AuditArchiveDir = env("AUDIT_ARCHIVE_DIR", filepath.Join(c.DataDir, "audit-archive"))
+	c.AuditAnchorFile = env("AUDIT_ANCHOR_FILE", filepath.Join(c.DataDir, "audit-anchors.jsonl"))
+	if c.AuditAnchorSendHours < 0 {
+		return nil, errors.New("ALIASBOX_AUDIT_ANCHOR_SEND_HOURS cannot be negative (0 = never send)")
+	}
 	if c.AuditRetainDays < 0 {
 		return nil, errors.New("ALIASBOX_AUDIT_RETAIN_DAYS cannot be negative (0 keeps everything)")
 	}

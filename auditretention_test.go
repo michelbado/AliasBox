@@ -24,8 +24,9 @@ func seedAudit(t *testing.T, a *App, n int, ageDays int) {
 	for i := 0; i < n; i++ {
 		ts := base + int64(i)
 		detail := fmt.Sprintf(`{"n":%d}`, i)
-		h := chainHash(prev, ts, "admin", "tester", "203.0.113.9", "test.event", fmt.Sprintf("obj%d", i), detail)
-		if _, err := tx.Exec(`INSERT INTO audit(ts,kind,actor,ip,action,object,detail,prev_hash,hash) VALUES(?,?,?,?,?,?,?,?,?)`, ts, "admin", "tester", "203.0.113.9", "test.event", fmt.Sprintf("obj%d", i), detail, prev, h); err != nil {
+		a.audit.lastID++
+		h := a.audit.hash(a.audit.lastID, prev, ts, "admin", "tester", "203.0.113.9", "test.event", fmt.Sprintf("obj%d", i), detail)
+		if _, err := tx.Exec(`INSERT INTO audit(id,ts,kind,actor,ip,action,object,detail,prev_hash,hash) VALUES(?,?,?,?,?,?,?,?,?,?)`, a.audit.lastID, ts, "admin", "tester", "203.0.113.9", "test.event", fmt.Sprintf("obj%d", i), detail, prev, h); err != nil {
 			t.Fatal(err)
 		}
 		prev = h
@@ -209,7 +210,7 @@ func TestAuditorContinuesFromTheAnchorWhenNoRowsAreLeft(t *testing.T) {
 	time.Sleep(200 * time.Millisecond) // the audit.archive event
 	a.db.w.Exec(`DELETE FROM audit`)
 	_, anchor := a.db.anchor()
-	na, _ := newAuditor(a.db)
+	na, _ := newAuditor(a.db, a.keys.audit)
 	defer na.Close()
 	if na.last != anchor {
 		t.Fatalf("after a restart with an empty table the chain must continue from the anchor: %q vs %q", na.last, anchor)

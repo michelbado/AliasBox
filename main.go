@@ -43,6 +43,7 @@ type App struct {
 	alertOnce    sync.Once
 	alertEng     *alertEngine      // alert watcher state (alerts.go)
 	abuse        abuseStore        // per-source rate counters (abuse.go)
+	auditCheck   auditCheckState   // result of the audit chain / anchor self-check (auditanchor.go)
 	auditArchive auditArchiveState // retention of the admin audit log (auditretention.go)
 	logIdx       logIndexState     // search index of closed log files (logindex.go)
 	searchHook   func(path string) // tests: called for every file a search is about to scan
@@ -70,7 +71,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("database: %v", err)
 	}
-	au, err := newAuditor(db)
+	au, err := newAuditor(db, newKeys(cfg.MasterKey).audit)
 	if err != nil {
 		log.Fatalf("audit: %v", err)
 	}
@@ -144,6 +145,33 @@ func main() {
 		a.act.Close()
 		db.Close()
 		return
+	case "anchor-audit": // aliasbox anchor-audit   write an anchor line now and print the newest entry number and hash (to keep a copy elsewhere)
+		if l, wrote, err := a.writeAuditAnchor(time.Now()); err != nil {
+			log.Fatalf("anchor-audit: %v", err)
+		} else if l.ID == 0 {
+			fmt.Println("the audit log is empty: nothing to anchor")
+		} else {
+			fmt.Printf("entry #%d\nhash %s\n(%s)\n", l.ID, l.Hash, map[bool]string{true: "anchor written", false: "no new entries since the last anchor"}[wrote])
+		}
+		au.Close()
+		a.act.Close()
+		db.Close()
+		return
+	case "verify-audit-anchor": // aliasbox verify-audit-anchor <entry number> <hash>   check an anchor from an off-server copy; exit 1 on a mismatch
+		if len(os.Args) < 4 {
+			log.Fatal("usage: aliasbox verify-audit-anchor <entry number> <hash>")
+		}
+		var id int64
+		fmt.Sscan(os.Args[2], &id)
+		res := a.checkAnchorValue(id, strings.ToLower(os.Args[3]))
+		fmt.Println(res["status"], "-", res["detail"])
+		au.Close()
+		a.act.Close()
+		db.Close()
+		if res["match"] != true {
+			os.Exit(1)
+		}
+		return
 	case "reset-2fa": // aliasbox reset-2fa <username>   (local recovery when the authenticator and the recovery codes are lost, audited)
 		if len(os.Args) < 3 {
 			log.Fatal("usage: aliasbox reset-2fa <username>")
@@ -167,7 +195,7 @@ func main() {
 		}
 		log.Printf("web interface: %s on %s", mode, cfg.HTTPAddr)
 	default:
-		log.Fatalf("unknown command %q (serve | reset-password <user> | reset-2fa <user> | verify-logs [days] | reindex [force] | archive-audit | version)", cmd)
+		log.Fatalf("unknown command %q (serve | reset-password <user> | reset-2fa <user> | verify-logs [days] | reindex [force] | archive-audit | anchor-audit | verify-audit-anchor <id> <hash> | version)", cmd)
 	}
 
 	if len(cfg.Domains) == 0 {
@@ -209,6 +237,7 @@ func main() {
 	}
 	go a.logSealLoop(ctx)
 	go a.auditArchiveLoop(ctx)
+	go a.auditAnchorLoop(ctx)
 	go a.logIndexLoop(ctx)
 	go func() { // housekeeping: compress/expire activity logs, drop expired sessions
 		for {

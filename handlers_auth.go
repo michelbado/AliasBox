@@ -49,6 +49,8 @@ func (a *App) registerRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET "+v+"/audit", a.route("audit:read", a.queryAudit))
 	m.HandleFunc("GET "+v+"/audit/status", a.route("audit:read", a.auditStatus))
 	m.HandleFunc("PUT "+v+"/audit/hold", a.route("audit:hold", a.auditSetHold))
+	m.HandleFunc("POST "+v+"/audit/anchor/send", a.route("audit:hold", a.auditAnchorSendNow))
+	m.HandleFunc("GET "+v+"/audit/anchor-check", a.route("audit:verify", a.auditAnchorCheck))
 	m.HandleFunc("GET "+v+"/audit/verify", a.route("audit:verify", a.auditVerifyHandler))
 
 	m.HandleFunc("GET "+v+"/queue", a.route("queue:read", a.listQueue))

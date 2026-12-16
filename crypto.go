@@ -18,6 +18,7 @@ type Keys struct {
 	spool  cipher.AEAD // queued message bodies on disk
 	index  []byte      // HMAC key for blind indexes
 	logidx []byte      // HMAC key for the log search index (logindex.go)
+	audit  []byte      // HMAC key of the admin audit hash chain (audit.go, B-040)
 }
 
 func derive(master []byte, label string) []byte {
@@ -38,6 +39,7 @@ func newKeys(master []byte) *Keys {
 		spool:  newGCM(derive(master, "aliasbox/spool/v1")),
 		index:  derive(master, "aliasbox/index/v1"),
 		logidx: derive(master, "aliasbox/logindex/v1"),
+		audit:  derive(master, "aliasbox/audit-chain/v1"),
 	}
 }
 

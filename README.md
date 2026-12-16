@@ -48,6 +48,10 @@ Speed (4 cores, synthetic Postfix log of ~1 GB/day ≈ 1.3 M mails/day ≈ 54 k 
 
 The **Alerts** page (admin; auditor read-only) switches alert kinds on or off and decides **who receives which kind**: users with an address, free e-mail addresses or webhook URLs, each with their own list of kinds. Alerts fire after two bad checks in a row (30 s apart), repeat as reminders (default 6 h) and announce recovery; state survives restarts; failed deliveries are retried for an hour; history is kept 30 days. E-mail goes out through this server's Postfix and relay, so it may not arrive when those are what is broken: add a webhook recipient for what you cannot miss. Webhooks need https and a public address (`ALIASBOX_ALERT_ALLOW_PRIVATE_WEBHOOKS=true` for labs). API: `/api/v1/alerts/*`.
 
+## Keyed audit chain and anchors
+
+Admin audit entries are chained with an HMAC (key derived from the master key), and the newest entry number and hash are anchored in an append-only local file every hour and sent off the server once a day to the alert recipients that chose "Daily audit-log anchor". Verify integrity finds entries that were changed or removed after being anchored and a log that was cut off; `aliasbox verify-audit-anchor <id> <hash>` checks a copy you kept. See the guide.
+
 ## Audit log retention and legal hold
 
 The admin audit log is kept forever by default. `ALIASBOX_AUDIT_RETAIN_DAYS=N` archives older entries to compressed files (read back and checked before anything is deleted) while the hash chain stays verifiable through an anchor; a **legal hold** (superadmin, Audit page, or `ALIASBOX_AUDIT_LEGAL_HOLD=true`) stops all archiving and deleting. `aliasbox archive-audit` runs it now. See the guide.
@@ -141,7 +145,7 @@ The harness runs a private Postfix instance under `/var/tmp` on non-standard por
 * Tested against one provider's sandbox account (accepts, never delivers); not yet tested delivering to real inboxes with a production account, nor with other providers, nor the install script / systemd unit / sudo rule on a clean host.
 * Log search over 60 days at the full 300 k/hour has only been estimated, not measured at that volume: closed log files have a search index (measured on 2.4 GB of logs), the live files are always scanned.
 * Senders are recognised by IP address, or by an optional SMTP login (needs a small auth-only Dovecot; Dovecot 2.3 and 2.4 tested, the installer part not yet). No TLS client certificates yet, no provider webhook processing (delivered/opened/spam status), no outbound DKIM (the relay signs).
-* The admin audit chain is plain SHA-256: someone who can rewrite the database can forge it and the log seals (keyed and anchored copy: see the backlog).
+* The admin audit chain is keyed (HMAC) and anchored, so a copy of the database cannot be turned into a valid forged log, but someone with full control of the server can forge the chain and the local anchor file: only the daily off-server copy of the anchor (e-mail or webhook, you must add a recipient) exposes that.
 * When the relay refuses a recipient for good (no such mailbox, blocked, quota, unverified sender) Postfix creates a failure notice for the *envelope* sender, never for the sending system. By default (`ALIASBOX_BOUNCE_DELIVERY=discard`) that notice is dropped locally: nothing is sent through the relay, nothing can loop, and the notice (which quotes the real address) is stored nowhere. The failure stays visible: Postfix log, dashboard counters, log search and the **Bounces** page (per client, newest first, with the relay's answer; `GET /api/v1/bounces`). Set `ALIASBOX_BOUNCE_DELIVERY=mailbox` to have the notices delivered to `ALIASBOX_ENVELOPE_FROM` instead (that must then be a mailbox somebody reads).
 
 ## Responsibility of whoever runs it

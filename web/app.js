@@ -322,6 +322,15 @@ async function auditView(kind) {
   const lab = (t, el) => h('label', {}, t, el);
   const verify = can('audit:verify') && h('button', { class: 'sec', on: { click: guard(box, async () => {
     const r = await api('GET', '/audit/verify'); notice(box, r.message + ' (' + r.rows + ' rows)', r.ok); }) } }, 'Verify integrity');
+  const sendAnchor = can('audit:hold') && h('button', { class: 'sec', on: { click: guard(box, async () => {
+    const r = await api('POST', '/audit/anchor/send'); notice(box, 'The newest anchor was sent to ' + r.recipients + ' recipient(s). Check that it arrived.', true); await drawPolicy();
+  }) } }, 'Send anchor copy now');
+  const checkAnchor = can('audit:verify') && h('button', { class: 'sec', on: { click: guard(box, async () => {
+    const id = prompt('Anchor copy you kept (from the daily message): entry number'); if (!id) return;
+    const hash = prompt('...and its hash (64 characters)'); if (!hash) return;
+    const r = await api('GET', '/audit/anchor-check?id=' + encodeURIComponent(id.replace('#', '').trim()) + '&hash=' + encodeURIComponent(hash.trim()));
+    notice(box, r.detail, r.match);
+  }) } }, 'Check an anchor copy');
   // mail logs are sealed hourly in this audit log; this re-hashes the files and compares
   const verifyLogs = can('audit:verify') && h('button', { class: 'sec', on: { click: guard(box, async () => {
     const d = prompt('Check log files sealed in the last how many days? (0 = all, can take long)', '7'); if (d === null) return;
@@ -336,8 +345,12 @@ async function auditView(kind) {
     if (kind !== 'audit') return;
     const st = await api('GET', '/audit/status');
     const hold = st.legal_hold || {};
+    const off = st.offserver || {};
     policy.replaceChildren(h('p', {}, st.retain_days ? 'Entries older than ' + st.retain_days + ' days are archived to files (the chain stays verifiable).' : 'Nothing is ever deleted from this log (no retention set).',
       st.archived_rows ? ' ' + st.archived_rows.toLocaleString() + ' entries archived, up to ' + fmt(st.archived_until) + '.' : ''),
+      h('p', {}, 'Hash chain: keyed (HMAC) since entry #' + st.keyed_from + '. Anchored in a local file' + (st.last_anchor_at ? ' (last ' + fmtS(st.last_anchor_at) + ')' : ' (first anchor soon)') + '.',
+        off.every_hours ? (off.recipients ? ' Off-server copy: sent every ' + off.every_hours + ' h to ' + off.recipients + ' recipient(s)' + (off.last_sent ? ' (last ' + fmtS(off.last_sent) + ')' : '') + '.' : '') : ' Off-server copy is switched off.'),
+      off.every_hours && !off.recipients ? h('div', { class: 'msg warn' }, 'Nobody receives the daily off-server copy yet. A rewritten or shortened audit log can only be proven against a copy kept outside this server: on the Alerts page add a recipient (an e-mail address or a webhook) and tick "Daily audit-log anchor".') : null,
       hold.on ? h('div', { class: 'msg warn' }, 'LEGAL HOLD is on: nothing is archived or deleted. Reason: ' + hold.reason + (hold.by ? ' (set by ' + hold.by + ')' : '') + (hold.source === 'environment' ? ' [set in the server environment]' : '')) : null,
       st.can_hold && hold.source !== 'environment' ? h('button', { class: 'sec', on: { click: guard(box, async () => {
         if (hold.on) { if (!confirm('Lift the legal hold? Archiving resumes at its next run.')) return; await api('PUT', '/audit/hold', { on: false }); }
@@ -347,7 +360,7 @@ async function auditView(kind) {
   }
   const main = $app.querySelector('main');
   main.replaceChildren(box, h('div', { class: 'card' }, h('h2', {}, 'Administrative audit log'), policy,
-    h('div', { class: 'row' }, lab('Actor', f.actor), lab('Action', f.action), lab('Object', f.object), lab('Contains', f.q), h('button', { on: { click: guard(box, () => load(true)) } }, 'Search'), verify, verifyLogs)),
+    h('div', { class: 'row' }, lab('Actor', f.actor), lab('Action', f.action), lab('Object', f.object), lab('Contains', f.q), h('button', { on: { click: guard(box, () => load(true)) } }, 'Search'), verify, checkAnchor, sendAnchor, verifyLogs)),
     h('div', { class: 'card' }, h('table', {}, h('thead', {}, h('tr', {}, ['Time', 'IP', 'Actor', 'Action', 'Object', 'Detail'].map(x => h('th', {}, x)))), body), h('p'), more));
   await drawPolicy();
   await load(true);

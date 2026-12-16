@@ -25,7 +25,7 @@ import (
 // from it, and the archive files continue the chain from the very first row up to the anchor, so archived history can still be
 // verified. A legal hold (environment or the Audit page) stops all archiving and deleting until it is lifted.
 //
-// The anchor lives in the same database as the chain, so someone who can rewrite the database can forge it (B-040 is about
+// The anchor lives in the same database as the chain, so someone who can rewrite the database can forge it (B-040 keeps
 // keeping a copy of the latest hash outside the database); the archive files, if kept elsewhere, expose such a forgery.
 
 const (
@@ -125,7 +125,7 @@ func (a *App) archiveBatch(cutoff int64) (int, error) {
 		if r.TS >= cutoff {
 			break
 		}
-		if r.Prev != prev || chainHash(prev, r.TS, r.Kind, r.Actor, r.IP, r.Action, r.Object, r.Detail) != r.Hash {
+		if r.Prev != prev || a.audit.hash(r.ID, prev, r.TS, r.Kind, r.Actor, r.IP, r.Action, r.Object, r.Detail) != r.Hash {
 			rows.Close()
 			return 0, fmt.Errorf("the audit chain is broken at row %d: nothing is archived or deleted until that is understood", r.ID)
 		}
@@ -155,7 +155,7 @@ func (a *App) archiveBatch(cutoff int64) (int, error) {
 		return 0, err
 	}
 	// read it back before anything is deleted
-	got, gotLast, err := readArchiveCheck(name, anchorHash)
+	got, gotLast, err := a.readArchiveCheck(name, anchorHash)
 	if err != nil || got != int64(len(batch)) || gotLast != last.Hash {
 		os.Remove(name)
 		return 0, fmt.Errorf("the archive file did not read back correctly (%v): nothing was deleted", err)
@@ -216,7 +216,7 @@ func writeArchive(path string, rows []archivedRow) error {
 }
 
 // readArchiveCheck re-reads one archive file, checks every hash from prev on, and returns the row count and the last hash.
-func readArchiveCheck(path, prev string) (rows int64, last string, err error) {
+func (a *App) readArchiveCheck(path, prev string) (rows int64, last string, err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, "", err
@@ -235,7 +235,7 @@ func readArchiveCheck(path, prev string) (rows int64, last string, err error) {
 		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
 			return rows, last, err
 		}
-		if r.Prev != last || chainHash(last, r.TS, r.Kind, r.Actor, r.IP, r.Action, r.Object, r.Detail) != r.Hash {
+		if r.Prev != last || a.audit.hash(r.ID, last, r.TS, r.Kind, r.Actor, r.IP, r.Action, r.Object, r.Detail) != r.Hash {
 			return rows, last, fmt.Errorf("row %d does not continue the chain", r.ID)
 		}
 		last = r.Hash
@@ -281,7 +281,7 @@ func (a *App) verifyAuditArchives() archiveVerify {
 			res.Message = fmt.Sprintf("archive file %s overlaps the previous one", f.name)
 			return res
 		}
-		n, h, err := readArchiveCheck(filepath.Join(a.cfg.AuditArchiveDir, f.name), prev)
+		n, h, err := a.readArchiveCheck(filepath.Join(a.cfg.AuditArchiveDir, f.name), prev)
 		if err != nil {
 			res.Message = fmt.Sprintf("archive file %s: %v", f.name, err)
 			return res
@@ -366,8 +366,14 @@ func (a *App) auditStatus(w http.ResponseWriter, r *http.Request, p *Principal) 
 	id, _ := a.db.anchor()
 	archived, _ := strconv.ParseInt(a.db.metaGet(metaArchived), 10, 64)
 	until, _ := strconv.ParseInt(a.db.metaGet(metaArchivedTS), 10, 64)
+	var lastAnchor int64
+	if lines, _, err := readAnchorLines(a.cfg.AuditAnchorFile); err == nil && len(lines) > 0 {
+		lastAnchor = lines[len(lines)-1].T
+	}
+	sent, _ := strconv.ParseInt(a.db.metaGet(metaAnchorSent), 10, 64)
 	return map[string]any{"retain_days": a.cfg.AuditRetainDays, "legal_hold": a.legalHold(), "archived_rows": archived, "archived_until": until,
-		"anchor_id": id, "can_hold": p.can("audit:hold")}, nil
+		"anchor_id": id, "can_hold": p.can("audit:hold"), "keyed_from": a.audit.keyedFrom, "last_anchor_at": lastAnchor,
+		"offserver": map[string]any{"every_hours": a.cfg.AuditAnchorSendHours, "recipients": a.anchorRecipients(), "last_sent": sent}}, nil
 }
 
 func (a *App) auditSetHold(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {
@@ -397,12 +403,14 @@ func (a *App) auditSetHold(w http.ResponseWriter, r *http.Request, p *Principal)
 	return map[string]bool{"ok": true}, nil
 }
 
-// auditVerifyHandler checks the chain in the database (from the anchor) and, if rows were archived, the archive files up to the anchor.
+// auditVerifyHandler checks the chain in the database (from the anchor), the archive files up to the anchor, and the local anchors.
 func (a *App) auditVerifyHandler(w http.ResponseWriter, r *http.Request, p *Principal) (any, error) {
 	res, err := a.audit.Verify()
 	if err != nil {
 		return nil, err
 	}
+	res.KeyedFrom = a.audit.keyedFrom
+	parts := []string{}
 	if id, _ := a.db.anchor(); id > 0 {
 		av := a.verifyAuditArchives()
 		res.Archive = &av
@@ -410,9 +418,27 @@ func (a *App) auditVerifyHandler(w http.ResponseWriter, r *http.Request, p *Prin
 		if !av.OK {
 			res.OK = false
 			res.Message = "archived history: " + av.Message
-		} else if res.OK {
-			res.Message = fmt.Sprintf("audit chain intact (%d rows in the database, %d archived rows verified)", res.Rows, av.Rows)
+		} else {
+			parts = append(parts, fmt.Sprintf("%d archived rows verified", av.Rows))
 		}
+	}
+	an := a.verifyAuditAnchors()
+	res.Anchors = &an
+	if !an.OK {
+		res.OK = false
+		res.Message = "anchors: " + an.Message + ": " + strings.Join(an.Problems, "; ")
+	} else if an.Checked+an.Archived > 0 {
+		parts = append(parts, fmt.Sprintf("%d anchors match", an.Checked+an.Archived))
+	}
+	if res.OK {
+		msg := fmt.Sprintf("audit chain intact (%d rows in the database", res.Rows)
+		for _, x := range parts {
+			msg += ", " + x
+		}
+		if res.KeyedFrom > 0 {
+			msg += fmt.Sprintf("; keyed since #%d", res.KeyedFrom)
+		}
+		res.Message = msg + ")"
 	}
 	return res, nil
 }

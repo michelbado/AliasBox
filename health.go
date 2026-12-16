@@ -296,7 +296,7 @@ func (a *App) healthDetail() *healthReport {
 		rep.Components = append(rep.Components, a.checkSMTPAuth())
 	}
 	rep.Components = append(rep.Components, a.checkQueue(), a.checkRelay(), a.checkWebTLS(),
-		a.checkDisk("disk_data", a.cfg.DataDir), a.checkDisk("disk_log", a.cfg.LogDir), a.checkLogs(), a.checkLogSeal(), a.checkLogIndex(), a.checkAuditArchive(), a.checkProcess())
+		a.checkDisk("disk_data", a.cfg.DataDir), a.checkDisk("disk_log", a.cfg.LogDir), a.checkLogs(), a.checkLogSeal(), a.checkLogIndex(), a.checkAuditArchive(), a.checkAuditAnchor(), a.checkProcess())
 	for _, c := range rep.Components {
 		rep.Status = worse(rep.Status, c.Status)
 	}

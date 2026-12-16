@@ -44,6 +44,8 @@ var alertKinds = []alertKind{
 	{"certificate", "A certificate is about to expire", "The web or the inbound SMTP certificate expires soon.", true},
 	{"logs", "Mail logs cannot be written", "Activity or access log files cannot be written (full disk, permissions).", true},
 	{"log_integrity", "Mail log integrity problem", "A mail log file no longer matches its hourly seal (changed, shortened or deleted), or sealing has stopped.", true},
+	{"audit_integrity", "Audit log integrity problem", "The admin audit log no longer matches its hash chain or its anchors (entries changed, removed or cut off), or the anchors cannot be written.", true},
+	{"audit_anchor", "Daily audit-log anchor (a copy kept off the server)", "Not a problem: once a day the newest audit entry number and hash are sent here, so that somebody outside this server keeps a copy that proves later whether the audit log was rewritten or shortened. Choose it for at least one recipient.", true},
 	{"login_spike", "Many failed logins", "More failed logins in 10 minutes than the limit set below (someone is guessing passwords).", true},
 	{"source_rate", "A sending system exceeds its limit", "A source with abuse limits switched on sent more recipients per minute or per hour than allowed (alert-only sources are never held back; enforcing ones are deferred).", true},
 	{"unauthorized_flood", "Many mail attempts from unauthorized addresses", "More connection attempts from addresses that are not allowed senders than the limit set below.", true},
@@ -86,6 +88,8 @@ func alertKindOf(component string) string {
 		return "logs"
 	case "log_seal":
 		return "log_integrity"
+	case "audit_anchor":
+		return "audit_integrity"
 	}
 	return "other_warning"
 }
@@ -409,6 +413,8 @@ func alertText(host string, ev []alertEvent, test bool) string {
 	fmt.Fprintf(&b, "AliasBox on %s\n", host)
 	for _, e := range ev {
 		switch e.State {
+		case "info":
+			fmt.Fprintf(&b, "\nAUDIT ANCHOR: %s\nKeep this message. Later it proves whether the audit log was rewritten or shortened: Audit page, or on the server  aliasbox verify-audit-anchor <entry number> <hash>.\n", e.Detail)
 		case "resolved":
 			fmt.Fprintf(&b, "\nRESOLVED  %s (%s): %s\n", alertTitle(e.Kind), e.Component, e.Detail)
 		case "reminder":
@@ -423,6 +429,9 @@ func alertText(host string, ev []alertEvent, test bool) string {
 func alertSubject(host string, ev []alertEvent, test bool) string {
 	if test {
 		return "[AliasBox] test alert"
+	}
+	if len(ev) == 1 && ev[0].State == "info" {
+		return fmt.Sprintf("[AliasBox] audit anchor (%s)", host)
 	}
 	if len(ev) == 1 {
 		e := ev[0]
