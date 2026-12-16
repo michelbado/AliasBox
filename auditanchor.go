@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -29,6 +30,7 @@ import (
 // can also forge the local file; only the copies that left the server survive that.
 
 type anchorLine struct {
+	N         int64  `json:"n"` // 1, 2, 3, ...: a cut tail or a replaced file shows as a missing number
 	T         int64  `json:"t"` // unix seconds
 	ID        int64  `json:"id"`
 	Hash      string `json:"hash"`
@@ -108,17 +110,44 @@ func (a *App) writeAuditAnchor(now time.Time) (anchorLine, bool, error) {
 		}
 		prev = sha256s(raws[n-1])
 	}
-	l := anchorLine{T: now.Unix(), ID: id, Hash: hash, KeyedFrom: a.audit.keyedFrom, Prev: prev}
+	l := anchorLine{N: int64(len(lines)) + 1, T: now.Unix(), ID: id, Hash: hash, KeyedFrom: a.audit.keyedFrom, Prev: prev}
 	b, _ := json.Marshal(l)
 	f, err := os.OpenFile(a.cfg.AuditAnchorFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o640)
 	if err != nil {
 		return l, false, err
 	}
 	defer f.Close()
-	if _, err := f.Write(append(b, '\n')); err != nil {
+	line := append(b, '\n') // the verifier hashes a line WITH its newline (as read back)
+	if _, err := f.Write(line); err != nil {
 		return l, false, err
 	}
-	return l, true, f.Sync()
+	if err := f.Sync(); err != nil {
+		return l, true, err
+	}
+	a.recordAnchorWitness(l.N, sha256s(line))
+	return l, true, nil
+}
+
+// The witness: how many anchor lines exist and the hash of the newest one, in the database under an HMAC. If the anchor file is later
+// deleted, emptied or cut, the verification still knows it should contain that many lines (a missing file is not "no anchors yet").
+// Someone with the database but not the key cannot forge or move it; the off-server copies remain the defence against more.
+const (
+	metaAnchorN    = "audit_anchor_n"
+	metaAnchorLine = "audit_anchor_line"
+	metaAnchorMAC  = "audit_anchor_mac"
+)
+
+func anchorWitnessMAC(key []byte, n int64, lineHash string) string {
+	return macKeyedFromString(key, fmt.Sprintf("anchor:%d:%s", n, lineHash))
+}
+
+func (a *App) recordAnchorWitness(n int64, lineHash string) {
+	if len(a.audit.key) == 0 {
+		return
+	}
+	for k, v := range map[string]string{metaAnchorN: strconv.FormatInt(n, 10), metaAnchorLine: lineHash, metaAnchorMAC: anchorWitnessMAC(a.audit.key, n, lineHash)} {
+		a.db.w.Exec(`INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
+	}
 }
 
 // verifyAuditAnchors compares every local anchor with the database.
@@ -134,12 +163,35 @@ func (a *App) verifyAuditAnchors() anchorVerify {
 			res.Problems = append(res.Problems, fmt.Sprintf(format, args...))
 		}
 	}
+	// the witness says how many lines the file must hold, and which one is the newest
+	if len(a.audit.key) > 0 {
+		wn, _ := strconv.ParseInt(a.db.metaGet(metaAnchorN), 10, 64)
+		wl, wm := a.db.metaGet(metaAnchorLine), a.db.metaGet(metaAnchorMAC)
+		switch {
+		case wn == 0 && wl == "" && wm == "":
+			// nothing was ever anchored by this version (or the witness predates it): nothing to demand
+		case wn <= 0:
+			problem("the record of how many anchors exist is not valid")
+		case !hmac.Equal([]byte(wm), []byte(anchorWitnessMAC(a.audit.key, wn, wl))):
+			problem("the record of how many anchors exist was changed in the database")
+		case int64(len(lines)) < wn:
+			problem("the anchor file holds %d anchors but it must hold at least %d: it was deleted, emptied or cut", len(lines), wn)
+		case sha256s(raws[wn-1]) != wl:
+			problem("anchor %d in the anchor file is not the one that was written: the file was replaced or edited", wn)
+		}
+	}
 	var maxID int64
 	a.db.r.QueryRow(`SELECT COALESCE(MAX(id),0) FROM audit`).Scan(&maxID)
 	archID, archHash := a.db.anchor()
 	prev := ""
 	for i, l := range lines {
 		when := time.Unix(l.T, 0).UTC().Format("2006-01-02 15:04")
+		if l.N != 0 && l.N != int64(i)+1 {
+			problem("anchor number %d is out of place at line %d (%s)", l.N, i+1, when)
+		}
+		if l.KeyedFrom > 0 && a.audit.keyedFrom > 0 && l.KeyedFrom != a.audit.keyedFrom {
+			problem("the keyed-chain boundary was entry #%d when anchor %d was made on %s, it is #%d now", l.KeyedFrom, i+1, when, a.audit.keyedFrom)
+		}
 		if l.Prev != prev {
 			problem("the anchor file was cut or edited at line %d (%s)", i+1, when)
 		}
@@ -340,7 +392,12 @@ func (a *App) auditAnchorCheck(w http.ResponseWriter, r *http.Request, p *Princi
 	if err != nil || id <= 0 || len(hash) != 64 {
 		return nil, bad("give the entry number (id) and its 64-character hash")
 	}
-	return a.checkAnchorValue(id, hash), nil
+	kf, _ := strconv.ParseInt(r.URL.Query().Get("keyed_from"), 10, 64)
+	res := a.checkAnchorValue(id, hash)
+	if kf > 0 && a.audit.keyedFrom > 0 && kf != a.audit.keyedFrom {
+		res = map[string]any{"match": false, "status": "different", "detail": fmt.Sprintf("the keyed-chain boundary was entry #%d when this anchor was made and is #%d now: the chain was rewritten", kf, a.audit.keyedFrom)}
+	}
+	return res, nil
 }
 
 func (a *App) checkAnchorValue(id int64, hash string) map[string]any {

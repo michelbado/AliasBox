@@ -116,6 +116,7 @@ func (a *App) archiveBatch(cutoff int64) (int, error) {
 	}
 	var batch []archivedRow
 	prev := anchorHash
+	prevID := anchorID
 	for rows.Next() {
 		var r archivedRow
 		if err := rows.Scan(&r.ID, &r.TS, &r.Kind, &r.Actor, &r.IP, &r.Action, &r.Object, &r.Detail, &r.Prev, &r.Hash); err != nil {
@@ -129,7 +130,11 @@ func (a *App) archiveBatch(cutoff int64) (int, error) {
 			rows.Close()
 			return 0, fmt.Errorf("the audit chain is broken at row %d: nothing is archived or deleted until that is understood", r.ID)
 		}
-		prev = r.Hash
+		if anchorID > 0 && prevID != anchorID && r.ID != prevID+1 || len(batch) > 0 && r.ID != prevID+1 {
+			rows.Close()
+			return 0, fmt.Errorf("the audit entries are not consecutive at #%d (after #%d): nothing is archived until that is understood", r.ID, prevID)
+		}
+		prev, prevID = r.Hash, r.ID
 		batch = append(batch, r)
 	}
 	rows.Close()
@@ -217,6 +222,15 @@ func writeArchive(path string, rows []archivedRow) error {
 
 // readArchiveCheck re-reads one archive file, checks every hash from prev on, and returns the row count and the last hash.
 func (a *App) readArchiveCheck(path, prev string) (rows int64, last string, err error) {
+	// the entry numbers come from the file name and a strict +1 sequence, never from the row itself: the number decides whether a
+	// row must carry a keyed or a plain hash, so a row must not be able to pick its own algorithm
+	m := archiveNameRe.FindStringSubmatch(filepath.Base(path))
+	if m == nil {
+		return 0, "", fmt.Errorf("%s is not an audit archive file name", filepath.Base(path))
+	}
+	first, _ := strconv.ParseInt(m[1], 10, 64)
+	lastID, _ := strconv.ParseInt(m[2], 10, 64)
+	expected := first
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, "", err
@@ -235,13 +249,23 @@ func (a *App) readArchiveCheck(path, prev string) (rows int64, last string, err 
 		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
 			return rows, last, err
 		}
-		if r.Prev != last || a.audit.hash(r.ID, last, r.TS, r.Kind, r.Actor, r.IP, r.Action, r.Object, r.Detail) != r.Hash {
+		if r.ID != expected {
+			return rows, last, fmt.Errorf("row %d is out of sequence (entry %d expected)", r.ID, expected)
+		}
+		if r.Prev != last || a.audit.hash(expected, last, r.TS, r.Kind, r.Actor, r.IP, r.Action, r.Object, r.Detail) != r.Hash {
 			return rows, last, fmt.Errorf("row %d does not continue the chain", r.ID)
 		}
 		last = r.Hash
 		rows++
+		expected++
 	}
-	return rows, last, sc.Err()
+	if err := sc.Err(); err != nil {
+		return rows, last, err
+	}
+	if rows > 0 && expected-1 != lastID {
+		return rows, last, fmt.Errorf("the file ends at entry %d but its name says %d", expected-1, lastID)
+	}
+	return rows, last, nil
 }
 
 type archiveVerify struct {
@@ -279,6 +303,10 @@ func (a *App) verifyAuditArchives() archiveVerify {
 	for _, f := range files {
 		if f.first <= lastID {
 			res.Message = fmt.Sprintf("archive file %s overlaps the previous one", f.name)
+			return res
+		}
+		if lastID != 0 && f.first != lastID+1 {
+			res.Message = fmt.Sprintf("archive file %s does not follow the previous one (a file is missing)", f.name)
 			return res
 		}
 		n, h, err := a.readArchiveCheck(filepath.Join(a.cfg.AuditArchiveDir, f.name), prev)

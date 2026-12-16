@@ -164,6 +164,13 @@ func main() {
 		var id int64
 		fmt.Sscan(os.Args[2], &id)
 		res := a.checkAnchorValue(id, strings.ToLower(os.Args[3]))
+		if len(os.Args) > 4 { // optional: the "keyed since entry #N" number from the same message
+			var kf int64
+			fmt.Sscan(os.Args[4], &kf)
+			if kf > 0 && a.audit.keyedFrom > 0 && kf != a.audit.keyedFrom {
+				res = map[string]any{"match": false, "status": "different", "detail": fmt.Sprintf("the keyed-chain boundary was entry #%d when this anchor was made and is #%d now: the chain was rewritten", kf, a.audit.keyedFrom)}
+			}
+		}
 		fmt.Println(res["status"], "-", res["detail"])
 		au.Close()
 		a.act.Close()
@@ -195,7 +202,7 @@ func main() {
 		}
 		log.Printf("web interface: %s on %s", mode, cfg.HTTPAddr)
 	default:
-		log.Fatalf("unknown command %q (serve | reset-password <user> | reset-2fa <user> | verify-logs [days] | reindex [force] | archive-audit | anchor-audit | verify-audit-anchor <id> <hash> | version)", cmd)
+		log.Fatalf("unknown command %q (serve | reset-password <user> | reset-2fa <user> | verify-logs [days] | reindex [force] | archive-audit | anchor-audit | verify-audit-anchor <id> <hash> [keyed-from] | version)", cmd)
 	}
 
 	if len(cfg.Domains) == 0 {

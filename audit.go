@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -33,11 +34,58 @@ type Auditor struct {
 	// B-040: from entry keyedFrom on, every hash is an HMAC-SHA256 with a key derived from the master key, so that someone who only
 	// holds the database cannot recompute a valid chain. Older entries keep their plain SHA-256 (nothing is rewritten).
 	key       []byte
-	keyedFrom int64 // 0 = not keyed (no key given)
+	keyedFrom int64 // 0 = not keyed (no key given); the value held here, not the one in the database, is what verification trusts
 	lastID    int64 // newest entry id ever used (ids only grow, also after archiving)
+
+	mu       sync.Mutex
+	boundary string // non-empty: the keyed-chain boundary stored in the database was missing, changed or inconsistent (tampering)
 }
 
-const metaKeyedFrom = "audit_keyed_from"
+const (
+	metaKeyedFrom    = "audit_keyed_from"
+	metaKeyedFromMAC = "audit_keyed_from_mac" // HMAC(key, "keyed_from:<n>"): the boundary cannot be moved without the key
+)
+
+func macKeyedFrom(key []byte, kf int64) string {
+	return macKeyedFromString(key, fmt.Sprintf("keyed_from:%d", kf))
+}
+
+func macKeyedFromString(key []byte, msg string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(msg))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+func (a *Auditor) setBoundaryProblem(msg string) {
+	a.mu.Lock()
+	if a.boundary == "" {
+		a.boundary = msg
+	}
+	a.mu.Unlock()
+}
+
+// rowIsKeyed reports how entry id's stored hash verifies: keyed (HMAC), plain (SHA-256), or neither.
+func (a *Auditor) rowVerifiesAs(id int64) (keyed, plain, exists bool) {
+	var ts int64
+	var kind, actor, ip, action, object, detail, prev, hash string
+	if a.db.r.QueryRow(`SELECT ts,kind,actor,ip,action,object,detail,prev_hash,hash FROM audit WHERE id=?`, id).Scan(&ts, &kind, &actor, &ip, &action, &object, &detail, &prev, &hash) != nil {
+		return false, false, false
+	}
+	return chainMAC(a.key, prev, ts, kind, actor, ip, action, object, detail) == hash, chainHash(prev, ts, kind, actor, ip, action, object, detail) == hash, true
+}
+
+// boundaryConsistent: the entry at kf must be keyed and the one before it plain (rows that were archived cannot be asked: accepted).
+func (a *Auditor) boundaryConsistent(kf int64) bool {
+	if k, _, ok := a.rowVerifiesAs(kf); ok && !k {
+		return false
+	}
+	if kf > 1 {
+		if _, p, ok := a.rowVerifiesAs(kf - 1); ok && !p {
+			return false
+		}
+	}
+	return true
+}
 
 // newAuditor starts the audit writer. With a key the chain becomes keyed from the next entry on (for a new database: from the
 // first entry); an existing plain chain is continued, not rewritten, and the upgrade is itself an audit entry.
@@ -55,20 +103,63 @@ func newAuditor(db *DB, key []byte) (*Auditor, error) {
 	}
 	a.lastID = maxID
 	upgraded := false
+	var problem string
 	if len(key) > 0 {
+		setMeta := func(kf int64) error {
+			for k, v := range map[string]string{metaKeyedFrom: strconv.FormatInt(kf, 10), metaKeyedFromMAC: macKeyedFrom(key, kf)} {
+				if _, err := db.w.Exec(`INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
 		kf, _ := strconv.ParseInt(db.metaGet(metaKeyedFrom), 10, 64)
-		if kf == 0 {
+		mac := db.metaGet(metaKeyedFromMAC)
+		var rowsLeft int64
+		db.r.QueryRow(`SELECT COUNT(*) FROM audit`).Scan(&rowsLeft)
+		switch {
+		case kf != 0 && hmac.Equal([]byte(mac), []byte(macKeyedFrom(key, kf))):
+			// the boundary is authentic
+		case kf != 0 && mac == "" && a.boundaryConsistent(kf):
+			// a database upgraded by an earlier version, before the boundary was authenticated: adopt it, the chain agrees with it
+			if err := setMeta(kf); err != nil {
+				return nil, err
+			}
+		case kf != 0:
+			problem = fmt.Sprintf("the keyed-chain boundary stored in the database (entry #%d) is not the one this server wrote: it was moved by somebody with write access to the database", kf)
+		case rowsLeft > 0 && func() bool { k, _, ok := a.rowVerifiesAs(maxID); return ok && k }():
+			// no boundary stored but the newest entry is keyed: the chain WAS keyed, so the boundary was deleted. Recover it by walking back.
+			kf = maxID
+			for kf > 1 {
+				if k, _, ok := a.rowVerifiesAs(kf - 1); !ok || !k {
+					break
+				}
+				kf--
+			}
+			problem = fmt.Sprintf("the keyed-chain boundary was removed from the database (recovered as entry #%d from the chain itself)", kf)
+			if err := setMeta(kf); err != nil {
+				return nil, err
+			}
+		default:
+			// first start with a key: an existing plain chain is continued, a new database is keyed from its first entry
 			kf = maxID + 1
-			if _, err := db.w.Exec(`INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, metaKeyedFrom, strconv.FormatInt(kf, 10)); err != nil {
+			if err := setMeta(kf); err != nil {
 				return nil, err
 			}
 			upgraded = maxID > 0
 		}
 		a.keyedFrom = kf
 	}
+	if problem != "" {
+		a.boundary = problem
+		log.Printf("AUDIT CHAIN: %s", problem)
+	}
 	go a.run()
 	if upgraded {
 		a.Log(Event{Kind: "admin", Actor: "system", IP: "-", Action: "audit.chain_keyed", Object: "audit", Detail: map[string]any{"keyed_from": a.keyedFrom}})
+	}
+	if problem != "" {
+		a.Log(Event{Kind: "admin", Actor: "system", IP: "-", Action: "audit.boundary_tampered", Object: "audit", Detail: map[string]any{"detail": problem}})
 	}
 	return a, nil
 }
@@ -212,6 +303,18 @@ type VerifyResult struct {
 
 // Verify walks the whole chain in order.
 func (a *Auditor) Verify() (VerifyResult, error) {
+	if len(a.key) > 0 { // the boundary in the database must still be the one this process started with, and authentic
+		cur, _ := strconv.ParseInt(a.db.metaGet(metaKeyedFrom), 10, 64)
+		if cur != a.keyedFrom || !hmac.Equal([]byte(a.db.metaGet(metaKeyedFromMAC)), []byte(macKeyedFrom(a.key, a.keyedFrom))) {
+			a.setBoundaryProblem(fmt.Sprintf("the keyed-chain boundary in the database no longer matches (entry #%d expected): it was changed by somebody with write access to the database", a.keyedFrom))
+		}
+	}
+	a.mu.Lock()
+	problem := a.boundary
+	a.mu.Unlock()
+	if problem != "" {
+		return VerifyResult{OK: false, Message: problem, KeyedFrom: a.keyedFrom}, nil
+	}
 	rows, err := a.db.r.Query(`SELECT id,ts,kind,actor,ip,action,object,detail,prev_hash,hash FROM audit ORDER BY id`)
 	if err != nil {
 		return VerifyResult{}, err

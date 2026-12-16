@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -379,5 +380,213 @@ func TestSuperadminCanSendTheAnchorNowAndOthersCannot(t *testing.T) {
 	}
 	if mb.count() != 2 {
 		t.Fatalf("two messages: %d", mb.count())
+	}
+}
+
+func restart(t *testing.T, a *App) *Auditor {
+	t.Helper()
+	na, err := newAuditor(a.db, a.keys.audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(na.Close)
+	return na
+}
+
+func plainRewrite(t *testing.T, a *App) {
+	t.Helper()
+	rewriteFrom(t, a, 1, func(id int64, prev string, ts int64, kind, actor, ip, action, object, detail string) string {
+		return chainHash(prev, ts, kind, actor, ip, action, object, detail)
+	})
+}
+
+// B-040 review: the boundary of the keyed part must not be movable or removable by someone with only the database.
+func TestKeyedBoundaryCannotBeMovedOrRemoved(t *testing.T) {
+	// a) moved while the server runs: the running process still knows the real value
+	a, _ := anchorApp(t)
+	logN(a, 6, "m")
+	a.db.w.Exec(`UPDATE meta SET v='100' WHERE k=?`, metaKeyedFrom)
+	if v, _ := a.audit.Verify(); v.OK || !strings.Contains(v.Message, "boundary") {
+		t.Fatalf("a boundary moved while running: %+v", v)
+	}
+	// b) moved, then the server restarts: the stored MAC does not fit the new value
+	na := restart(t, a)
+	if v, _ := na.Verify(); v.OK || !strings.Contains(v.Message, "moved") {
+		t.Fatalf("a moved boundary after a restart: %+v", v)
+	}
+	// c) removed (value and MAC) while the rows are still keyed: it is recovered from the chain and reported
+	c, _ := anchorApp(t)
+	logN(c, 6, "r")
+	c.db.w.Exec(`DELETE FROM meta WHERE k IN (?,?)`, metaKeyedFrom, metaKeyedFromMAC)
+	nc := restart(t, c)
+	if nc.keyedFrom != 1 {
+		t.Fatalf("the boundary must be recovered from the chain itself: %d", nc.keyedFrom)
+	}
+	if v, _ := nc.Verify(); v.OK || !strings.Contains(v.Message, "removed") {
+		t.Fatalf("a removed boundary must be reported: %+v", v)
+	}
+	// d) the full downgrade (boundary deleted AND every row recomputed as plain): the chain alone cannot tell, the anchors can
+	d, _ := anchorApp(t)
+	logN(d, 6, "d")
+	d.writeAuditAnchor(time.Now())
+	plainRewrite(t, d)
+	d.db.w.Exec(`DELETE FROM meta WHERE k IN (?,?)`, metaKeyedFrom, metaKeyedFromMAC)
+	nd := restart(t, d)
+	if v, _ := nd.Verify(); !v.OK {
+		t.Logf("(the chain by itself: %+v)", v)
+	}
+	d.audit = nd
+	if av := d.verifyAuditAnchors(); av.OK || !strings.Contains(strings.Join(av.Problems, " "), "boundary") {
+		t.Fatalf("the anchors must expose the downgrade: %+v", av)
+	}
+	// e) an upgrade from the version before the boundary was authenticated: value but no MAC; adopted only if the chain agrees
+	e, _ := anchorApp(t)
+	logN(e, 6, "e")
+	e.db.w.Exec(`DELETE FROM meta WHERE k=?`, metaKeyedFromMAC)
+	ne := restart(t, e)
+	if v, _ := ne.Verify(); !v.OK {
+		t.Fatalf("a consistent boundary without a MAC is adopted: %+v", v)
+	}
+	if e.db.metaGet(metaKeyedFromMAC) == "" {
+		t.Fatal("adopting must store the MAC")
+	}
+	f, _ := anchorApp(t)
+	logN(f, 6, "f")
+	f.db.w.Exec(`DELETE FROM meta WHERE k=?`, metaKeyedFromMAC)
+	f.db.w.Exec(`UPDATE meta SET v='4' WHERE k=?`, metaKeyedFrom) // inconsistent: entry 4 is keyed but entry 3 is too
+	nf := restart(t, f)
+	if v, _ := nf.Verify(); v.OK {
+		t.Fatalf("an inconsistent boundary without a MAC must not be adopted: %+v", v)
+	}
+}
+
+func TestAnchorWitnessCatchesAMissingEmptiedCutOrReplacedAnchorFile(t *testing.T) {
+	mk := func() *App {
+		a, _ := anchorApp(t)
+		for i := 0; i < 3; i++ {
+			logN(a, 2, "w")
+			a.writeAuditAnchor(time.Now().Add(time.Duration(i) * time.Hour))
+		}
+		if v := a.verifyAuditAnchors(); !v.OK || v.Checked != 3 {
+			t.Fatalf("setup: %+v", v)
+		}
+		return a
+	}
+	has := func(a *App, want string) {
+		t.Helper()
+		v := a.verifyAuditAnchors()
+		if v.OK || !strings.Contains(strings.Join(v.Problems, " "), want) {
+			t.Fatalf("want a problem containing %q, got %+v", want, v)
+		}
+	}
+	a := mk()
+	os.Remove(a.cfg.AuditAnchorFile)
+	has(a, "must hold at least 3")
+	b := mk()
+	os.WriteFile(b.cfg.AuditAnchorFile, nil, 0o640)
+	has(b, "must hold at least 3")
+	c := mk()
+	raw, _ := os.ReadFile(c.cfg.AuditAnchorFile)
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	os.WriteFile(c.cfg.AuditAnchorFile, []byte(strings.Join(lines[:2], "\n")+"\n"), 0o640)
+	has(c, "must hold at least 3")
+	// replaced by a file with three different lines
+	d := mk()
+	var forged []string
+	for i := int64(1); i <= 3; i++ {
+		l := anchorLine{N: i, T: 1, ID: 1, Hash: strings.Repeat("0", 64), KeyedFrom: 1}
+		if i > 1 {
+			l.Prev = "x"
+		}
+		b, _ := json.Marshal(l)
+		forged = append(forged, string(b))
+	}
+	os.WriteFile(d.cfg.AuditAnchorFile, []byte(strings.Join(forged, "\n")+"\n"), 0o640)
+	has(d, "replaced or edited")
+	// the witness itself is protected by the key
+	e := mk()
+	e.db.w.Exec(`UPDATE meta SET v='1' WHERE k=?`, metaAnchorN)
+	has(e, "record of how many anchors")
+	// numbers out of place (two lines swapped)
+	f := mk()
+	rawf, _ := os.ReadFile(f.cfg.AuditAnchorFile)
+	lf := strings.Split(strings.TrimSpace(string(rawf)), "\n")
+	os.WriteFile(f.cfg.AuditAnchorFile, []byte(strings.Join([]string{lf[1], lf[0], lf[2]}, "\n")+"\n"), 0o640)
+	has(f, "out of place")
+	// nothing ever anchored and no file: fine
+	g, _ := anchorApp(t)
+	if v := g.verifyAuditAnchors(); !v.OK || !strings.Contains(v.Message, "no anchors recorded yet") {
+		t.Fatalf("no anchors yet is not a failure: %+v", v)
+	}
+	// an anchor copy with the wrong boundary number is reported
+	h := mk()
+	h.addUser(t, "aud", "auditor", "Passw0rd-long-enough")
+	id, hash, _ := h.newestEntry()
+	c2 := h.newHTTP(t)
+	c2.login("aud", "Passw0rd-long-enough")
+	_, out := c2.do("GET", fmt.Sprintf("/api/v1/audit/anchor-check?id=%d&hash=%s&keyed_from=9", id, hash), nil)
+	if out["match"] != false || !strings.Contains(out["detail"].(string), "boundary") {
+		t.Fatalf("a wrong keyed_from: %v", out)
+	}
+	_, out = c2.do("GET", fmt.Sprintf("/api/v1/audit/anchor-check?id=%d&hash=%s&keyed_from=1", id, hash), nil)
+	if out["match"] != true {
+		t.Fatalf("the right keyed_from: %v", out)
+	}
+}
+
+// The entry number of an archived row comes from the file name and a strict sequence, not from the row.
+func TestArchiveRowsCannotChooseTheirOwnHashAlgorithmOrSequence(t *testing.T) {
+	a := retentionApp(t)
+	seedAudit(t, a, 30, 500)
+	if n, err := a.archiveAudit(contextBG(), time.Now()); err != nil || n != 30 {
+		t.Fatalf("archive: %d %v", n, err)
+	}
+	files, _ := os.ReadDir(a.cfg.AuditArchiveDir)
+	var arch string
+	for _, f := range files {
+		if archiveNameRe.MatchString(f.Name()) {
+			arch = filepath.Join(a.cfg.AuditArchiveDir, f.Name())
+		}
+	}
+	read := func() []archivedRow {
+		fh, _ := os.Open(arch)
+		defer fh.Close()
+		zr, _ := gzip.NewReader(fh)
+		dec := json.NewDecoder(zr)
+		var rows []archivedRow
+		for dec.More() {
+			var r archivedRow
+			dec.Decode(&r)
+			rows = append(rows, r)
+		}
+		return rows
+	}
+	orig := read()
+	// a row that claims a different number (so that the verifier would pick the other algorithm)
+	forged := append([]archivedRow{}, orig...)
+	forged[5].ID = 0
+	forged[5].Hash = chainHash(forged[5].Prev, forged[5].TS, forged[5].Kind, forged[5].Actor, forged[5].IP, forged[5].Action, forged[5].Object, forged[5].Detail)
+	writeArchive(arch, forged)
+	if av := a.verifyAuditArchives(); av.OK || !strings.Contains(av.Message, "out of sequence") {
+		t.Fatalf("a row with the wrong number: %+v", av)
+	}
+	// a file that ends early (rows removed from its end)
+	writeArchive(arch, orig[:20])
+	if av := a.verifyAuditArchives(); av.OK {
+		t.Fatalf("a shortened archive file: %+v", av)
+	}
+	writeArchive(arch, orig)
+	if av := a.verifyAuditArchives(); !av.OK {
+		t.Fatalf("restored: %+v", av)
+	}
+	// ids that are not consecutive stop the archiving (nothing deleted)
+	b := retentionApp(t)
+	seedAudit(t, b, 20, 500)
+	b.db.w.Exec(`DELETE FROM audit WHERE id=10`)
+	if n, err := b.archiveAudit(contextBG(), time.Now()); err == nil || n != 0 {
+		t.Fatalf("a gap in the entry numbers must stop archiving: %d %v", n, err)
+	}
+	if auditRows(b) != 19 {
+		t.Fatal("nothing may be deleted")
 	}
 }
