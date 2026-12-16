@@ -144,6 +144,10 @@ The harness runs a private Postfix instance under `/var/tmp` on non-standard por
 * The admin audit chain is plain SHA-256: someone who can rewrite the database can forge it and the log seals (keyed and anchored copy: see the backlog).
 * When the relay refuses a recipient for good (no such mailbox, blocked, quota, unverified sender) Postfix creates a failure notice for the *envelope* sender, never for the sending system. By default (`ALIASBOX_BOUNCE_DELIVERY=discard`) that notice is dropped locally: nothing is sent through the relay, nothing can loop, and the notice (which quotes the real address) is stored nowhere. The failure stays visible: Postfix log, dashboard counters, log search and the **Bounces** page (per client, newest first, with the relay's answer; `GET /api/v1/bounces`). Set `ALIASBOX_BOUNCE_DELIVERY=mailbox` to have the notices delivered to `ALIASBOX_ENVELOPE_FROM` instead (that must then be a mailbox somebody reads).
 
+## Responsibility of whoever runs it
+
+AliasBox is a tool; whoever runs it is responsible for following the privacy, anti-spam and communications-record rules that apply to them. That includes how long logs are kept (`ALIASBOX_RETAIN_DAYS`, `ALIASBOX_AUDIT_RETAIN_DAYS`), telling the people whose addresses are masked how their data is handled, and whether mail to a disabled client or address may be dropped silently (it is, by design, and logged) in your situation. The software is provided "as is", without warranty, under the MIT license. To report a security problem privately, see [SECURITY.md](SECURITY.md).
+
 ## License
 
 MIT, see `LICENSE`.
