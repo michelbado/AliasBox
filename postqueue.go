@@ -314,7 +314,7 @@ func (a *App) deleteQueueIDs(ctx context.Context, ids []string) error {
 	return nil
 }
 
-// qRcpt is one recipient of a queued message together with the address the platform wrote (the masked alias).
+// qRcpt is one recipient of a queued message together with the address the sending system wrote (the masked alias).
 type qRcpt struct{ Orig, Addr string }
 
 // queueFileRecipients reads the envelope recipients of one queued message from its queue file (postcat). Only the
@@ -357,7 +357,7 @@ func (a *App) queueFileRecipients(ctx context.Context, id string) ([]qRcpt, erro
 }
 
 // cancelQueuedForAlias is used when ONE masked address is disabled or deleted. Queued mail for it is removed if every recipient
-// of the message was reached through that alias (the queue file remembers the address the platform used); messages that also
+// of the message was reached through that alias (the queue file remembers the address the sending system used); messages that also
 // carry the client's other aliases or other clients stay (shared); messages whose queue file does not say (unknown) also stay.
 // The client's real addresses only narrow the search: postqueue lists them, the queue file says which alias they came from.
 func (a *App) cancelQueuedForAlias(alias string, emails []string) (deleted, shared, unknown int, err error) {

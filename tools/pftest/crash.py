@@ -8,7 +8,7 @@ log-disk-full (the activity and access logs cannot be written, as on a full disk
 
 What must hold in every scenario (exact accounting by Message-ID, see tools/loadgen -ids and tools/fakerelay FAKERELAY_IDS):
   * every mail the gateway accepted (SMTP 250 after DATA) reaches the relay: nothing lost (a duplicate is allowed, a loss is not);
-  * the sender only ever gets temporary errors (4xx) or a dropped connection, never a permanent refusal (5xx): a platform must not conclude
+  * the sender only ever gets temporary errors (4xx) or a dropped connection, never a permanent refusal (5xx): a sending system must not conclude
     that a valid address is unknown because AliasBox was restarting;
   * nothing is bounced, the queue ends empty, AliasBox comes back healthy with its data and audit chain intact."""
 import json, os, re, shutil, signal, subprocess, sys, threading, time, urllib.request, urllib.error, http.cookiejar

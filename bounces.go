@@ -11,7 +11,7 @@ import (
 
 // Bounces (B-024). When the relay refuses a recipient for good (5xx: no such mailbox, blocked, quota, unverified sender) Postfix logs
 // "status=bounced" and creates a failure notice for the sender. The sender is always the envelope address (ALIASBOX_ENVELOPE_FROM), never
-// the platform, so the platform cannot learn anything about the real address. Where the notice goes is ALIASBOX_BOUNCE_DELIVERY
+// the sending system, so the sending system cannot learn anything about the real address. Where the notice goes is ALIASBOX_BOUNCE_DELIVERY
 // (deploy/postfix-config.sh); this file makes the failures visible per client without needing any mailbox: it reads them from the
 // Postfix log the same way log search does (ripgrep, rotated and compressed files included).
 
@@ -19,7 +19,7 @@ type bounceItem struct {
 	TS      string `json:"ts"`
 	QueueID string `json:"queue_id"`
 	Kind    string `json:"kind"`   // bounced | expired
-	Alias   string `json:"alias"`  // the masked address the platform wrote (empty for expired: see the queue id in Log search)
+	Alias   string `json:"alias"`  // the masked address the sending system wrote (empty for expired: see the queue id in Log search)
 	Client  string `json:"client"` // client ref, if the masked address still exists
 	Name    string `json:"name,omitempty"`
 	To      string `json:"to"` // real destination: masked unless the role may reveal

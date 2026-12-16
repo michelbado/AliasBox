@@ -29,7 +29,7 @@ var rolePerms = map[string]map[string]bool{
 	"admin": {"clients:read": true, "clients:reveal": true, "clients:write": true, "queue:read": true, "queue:write": true,
 		"activity:read": true, "logs:search": true, "stats:read": true, "health:read": true, "alerts:manage": true, "alerts:read": true},
 	"auditor":     {"clients:read": true, "queue:read": true, "activity:read": true, "logs:search": true, "audit:read": true, "audit:verify": true, "stats:read": true, "health:read": true, "alerts:read": true},
-	"integration": {"clients:read": true, "clients:write": true, "stats:read": true}, // for platform API keys; cannot reveal real e-mails
+	"integration": {"clients:read": true, "clients:write": true, "stats:read": true}, // for API keys of sending systems; cannot reveal real e-mails
 	"monitor":     {"metrics:read": true, "health:read": true},                       // for monitoring API keys (Prometheus); sees no client data
 }
 

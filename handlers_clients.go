@@ -175,7 +175,7 @@ func (a *App) createClient(w http.ResponseWriter, r *http.Request, p *Principal)
 	}
 	in.Ref = strings.TrimSpace(in.Ref)
 	if in.Ref == "" || len(in.Ref) > 100 || len(in.Name) > 200 {
-		return nil, bad("ref is required (your platform's client id, max 100 chars)")
+		return nil, bad("ref is required (your sending system's client id, max 100 chars)")
 	}
 	emails, err := a.parseEmails(in.Emails)
 	if err != nil {

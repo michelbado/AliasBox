@@ -236,7 +236,7 @@ var (
 )
 
 // maskLine hides real destination addresses for roles that may not see them. Our own masking domains and
-// the sender (from=<...>, a platform address) stay readable.
+// the sender (from=<...>, a sending system address) stay readable.
 func (a *App) maskLine(s string) string {
 	idx := reEmail.FindAllStringIndex(s, -1)
 	if len(idx) == 0 {

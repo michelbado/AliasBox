@@ -76,7 +76,7 @@ func newIdxEnv(t *testing.T, days int) *idxEnv {
 		var act, pf []string
 		for i := 0; i < 40; i++ {
 			q := fmt.Sprintf("Q%02dD%02dAAAA%02d", d, i, i)
-			ev := ActEvent{TS: day.Add(time.Duration(i) * time.Minute), Action: "mail.received", IP: fmt.Sprintf("198.51.%d.%d", d, i), Sender: fmt.Sprintf("sender%d@trading.example", i), QueueID: q, Source: "platform"}
+			ev := ActEvent{TS: day.Add(time.Duration(i) * time.Minute), Action: "mail.received", IP: fmt.Sprintf("198.51.%d.%d", d, i), Sender: fmt.Sprintf("sender%d@trading.example", i), QueueID: q, Source: "sender"}
 			l, _ := jsonLine(ev)
 			act = append(act, l)
 			pf = append(pf, plog(day.Add(time.Duration(i)*time.Minute), q, fmt.Sprintf("to=<client%d.d%d@email.local>, orig_to=<%d@clients.example.test>, relay=r[1.1.1.1]:587, status=sent (250 OK)", i, d, i)))

@@ -12,7 +12,7 @@ import (
 
 // Postfix policy server (check_policy_service). Decides who may send and logs every decision.
 // Disabled aliases are NOT rejected here: they return DUNNO and the socketmap routes them to discard,
-// so the sending platform sees a normal 250.
+// so the sending system sees a normal 250.
 
 func (a *App) policyDecide(at map[string]string) string {
 	ipStr := at["client_address"]

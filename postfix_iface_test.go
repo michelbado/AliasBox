@@ -58,7 +58,7 @@ func TestSocketmapReplies(t *testing.T) {
 
 func TestPolicyDecisions(t *testing.T) {
 	a := newTestApp(t)
-	a.addSource(t, "platform", "10.1.0.0/16, 192.0.2.7")
+	a.addSource(t, "sender", "10.1.0.0/16, 192.0.2.7")
 	a.addClient(t, "1", []string{"a@gmail.com"}, "one@clients.example.test")
 	off := a.addClient(t, "2", []string{"b@gmail.com"}, "off@clients.example.test")
 	a.db.w.Exec(`UPDATE clients SET disabled=1 WHERE id=?`, off)
@@ -219,7 +219,7 @@ func TestPostfixConfigSupportsStartTLSAndImplicitTLSRelays(t *testing.T) {
 	}
 }
 
-// Inbound TLS (platform -> AliasBox on port 25): off unless a certificate is configured, "may" by default once it is,
+// Inbound TLS (sending system -> AliasBox on port 25): off unless a certificate is configured, "may" by default once it is,
 // "encrypt" refuses clients that do not use STARTTLS; wrong combinations are refused instead of silently ignored.
 func TestPostfixConfigInboundTLSModes(t *testing.T) {
 	postconf, err := exec.LookPath("postconf")
@@ -240,7 +240,7 @@ func TestPostfixConfigInboundTLSModes(t *testing.T) {
 		{"certificate set: STARTTLS offered, clear text still allowed", []string{"ALIASBOX_SMTP_TLS_CERT=" + cert, "ALIASBOX_SMTP_TLS_KEY=" + key}, false, "may", ">=TLSv1.2"},
 		{"encrypt: STARTTLS required", []string{"ALIASBOX_SMTP_TLS=encrypt", "ALIASBOX_SMTP_TLS_CERT=" + cert, "ALIASBOX_SMTP_TLS_KEY=" + key}, false, "encrypt", ">=TLSv1.2"},
 		{"minimum protocol TLS 1.3", []string{"ALIASBOX_SMTP_TLS_CERT=" + cert, "ALIASBOX_SMTP_TLS_KEY=" + key, "ALIASBOX_SMTP_TLS_MIN=TLSv1.3"}, false, "may", ">=TLSv1.3"},
-		{"old platform: minimum protocol TLS 1.0", []string{"ALIASBOX_SMTP_TLS_CERT=" + cert, "ALIASBOX_SMTP_TLS_KEY=" + key, "ALIASBOX_SMTP_TLS_MIN=TLSv1"}, false, "may", ">=TLSv1"},
+		{"old sending system: minimum protocol TLS 1.0", []string{"ALIASBOX_SMTP_TLS_CERT=" + cert, "ALIASBOX_SMTP_TLS_KEY=" + key, "ALIASBOX_SMTP_TLS_MIN=TLSv1"}, false, "may", ">=TLSv1"},
 		{"explicit none with a certificate present", []string{"ALIASBOX_SMTP_TLS=none", "ALIASBOX_SMTP_TLS_CERT=" + cert, "ALIASBOX_SMTP_TLS_KEY=" + key}, false, "none", ""},
 		{"encrypt without certificate is refused", []string{"ALIASBOX_SMTP_TLS=encrypt"}, true, "", ""},
 		{"certificate without key is refused", []string{"ALIASBOX_SMTP_TLS_CERT=" + cert}, true, "", ""},
@@ -614,8 +614,8 @@ func TestPostfixConfigDoesNotRewriteNotificationSenders(t *testing.T) {
 		t.Fatal("sender_canonical_maps is empty")
 	}
 	for _, c := range []struct{ key, want string }{
-		{"alerts@platform.example", "bounce@example.test"}, // a platform's sender is hidden behind the bounce address
-		{"jane.doe@platform.example", "bounce@example.test"},
+		{"alerts@sender.example", "bounce@example.test"}, // a sending system's sender is hidden behind the bounce address
+		{"jane.doe@sender.example", "bounce@example.test"},
 		{`""`, ""}, // null sender: notifications
 		{"MAILER-DAEMON@mx.example.test", ""},
 		{"double-bounce@mx.example.test", ""},
@@ -669,7 +669,7 @@ func TestPostfixConfigReservedSendersRefusedFromNetwork(t *testing.T) {
 			t.Errorf("sender %q is not refused from the network: %q", k, got)
 		}
 	}
-	if got, _ := exec.Command(postmap, "-c", dir, "-q", "alerts@platform.example", table).Output(); strings.TrimSpace(string(got)) != "" {
+	if got, _ := exec.Command(postmap, "-c", dir, "-q", "alerts@sender.example", table).Output(); strings.TrimSpace(string(got)) != "" {
 		t.Errorf("an ordinary sender is refused: %q", got)
 	}
 }

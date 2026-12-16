@@ -94,7 +94,7 @@ func TestMetricsRequireAuthAndExposeNoClientData(t *testing.T) {
 	root.login("root", pw1)
 	_, k := root.do("POST", "/api/v1/apikeys", map[string]string{"name": "prom", "role": "monitor"})
 	monKey, _ := k["key"].(string)
-	_, k = root.do("POST", "/api/v1/apikeys", map[string]string{"name": "platform", "role": "integration"})
+	_, k = root.do("POST", "/api/v1/apikeys", map[string]string{"name": "sender", "role": "integration"})
 	intKey, _ := k["key"].(string)
 	if monKey == "" || intKey == "" {
 		t.Fatalf("keys not created: %v", k)
@@ -113,7 +113,7 @@ func TestMetricsRequireAuthAndExposeNoClientData(t *testing.T) {
 	ik := a.newHTTP(t)
 	ik.bearer = intKey
 	if code, _ := ik.do("GET", "/metrics", nil); code != 403 {
-		t.Errorf("a platform integration key must not read /metrics, got %d", code)
+		t.Errorf("a sending system integration key must not read /metrics, got %d", code)
 	}
 
 	// the monitoring key reads /metrics and nothing else

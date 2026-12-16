@@ -144,7 +144,7 @@ try:
     pw0 = [l for l in open(f"{P}/ab.log") if "temporary password" in l][0].split()[-1]
     api("POST", "/auth/login", {"username": "admin", "password": pw0}); api("POST", "/me/password", {"current": pw0, "new": PW})
     api("POST", "/clients", {"ref": "123", "name": "T", "emails": ["real1@email.local"], "aliases": ["123"]})
-    _, s1 = api("POST", "/sources", {"name": "roaming-platform", "cidrs": "10.99.0.0/24"})   # 127.0.0.1 (this test) is NOT in any source
+    _, s1 = api("POST", "/sources", {"name": "roaming-sender", "cidrs": "10.99.0.0/24"})   # 127.0.0.1 (this test) is NOT in any source
     code, cred = api("POST", f"/sources/{s1['id']}/login")
     check("a login is created for the source (password shown once)", code == 200 and len(cred.get("password", "")) == 32, cred)
     user, pw = cred["user"], cred["password"]
@@ -157,7 +157,7 @@ try:
     s = smtplib.SMTP("127.0.0.1", SMTP, timeout=20); s.ehlo(); clear = "auth" in s.esmtp_features; s.starttls(context=CTX); s.ehlo(); tlsfeat = s.esmtp_features; s.quit()
     check("AUTH is offered only after STARTTLS, never in clear text", not clear and "auth" in tlsfeat, (clear, tlsfeat.get("auth")))
     n0 = len(relay_lines()); c, t = send("withlogin", user, pw)
-    check("a platform that logs in is accepted from an address no source lists", c == 250, (c, t))
+    check("a sending system that logs in is accepted from an address no source lists", c == 250, (c, t))
     check("...and the mail reaches the relay for the real address", wait(lambda: any("real1@email.local" in l for l in relay_lines()[n0:]), 20), relay_lines()[-2:])
     time.sleep(15)   # an idle connection between Postfix and Dovecot must not break the next login
     c, t = send("afteridle", user, pw)
@@ -166,7 +166,7 @@ try:
     check("health shows the login service as ok", sa and sa[0]["status"] == "ok", sa)
 
     # --- IP-based sources keep working with no login
-    _, s2 = api("POST", "/sources", {"name": "ip-platform", "cidrs": "127.0.0.1"}); time.sleep(0.5)
+    _, s2 = api("POST", "/sources", {"name": "ip-sender", "cidrs": "127.0.0.1"}); time.sleep(0.5)
     c, t = send("iponly", tls=False)
     check("an IP-based source still sends without any login, even in clear text", c == 250, (c, t))
     api("PATCH", f"/sources/{s2['id']}", {"disabled": True}); time.sleep(0.5)

@@ -56,7 +56,7 @@ sleep 1
 # 6. Postfix settings from the same env file (idempotent; other settings are left alone)
 set -a; . /etc/aliasbox/aliasbox.env; set +a
 ./deploy/postfix-config.sh
-# 6b. SMTP login for platforms (ALIASBOX_SMTP_AUTH=true): a small auth-only Dovecot of our own. Off: it is stopped and nothing is installed.
+# 6b. SMTP login for sending systems (ALIASBOX_SMTP_AUTH=true): a small auth-only Dovecot of our own. Off: it is stopped and nothing is installed.
 if [ "${ALIASBOX_SMTP_AUTH:-false}" = true ] || [ "${ALIASBOX_SMTP_AUTH:-false}" = 1 ]; then
   if ! dpkg -s dovecot-core >/dev/null 2>&1; then
     # keep the stock "dovecot" service (IMAP/POP with default settings) from being started or enabled by the package
@@ -82,4 +82,4 @@ systemctl start aliasbox-logs.timer
 systemctl --no-pager --lines=0 status aliasbox postfix | grep -E "Active|●" || true
 echo
 echo "First install: read the one-time admin password with:  journalctl -u aliasbox | grep -A3 'FIRST RUN'"
-echo "Then add your sending platforms (Sources) and clients in the UI, and point MX of each masking domain at this host."
+echo "Then add your sending systems (Sources) and clients in the UI, and point MX of each masking domain at this host."

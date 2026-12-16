@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real-relay test (BACKLOG B-002): platform -> real Postfix (private instance) -> AliasBox -> a REAL SMTP relay (any provider).
+"""Real-relay test (BACKLOG B-002): sending system -> real Postfix (private instance) -> AliasBox -> a REAL SMTP relay (any provider).
 Credentials come from secrets/relay.env (gitignored): RELAY_HOST, RELAY_PORT, RELAY_USER, RELAY_PASS (RELAY_USER/RELAY_PASS may be empty for a relay that allow-lists by IP).
 Only generic sample addresses are used. Use a SANDBOX/test account of your provider if it has one (accepts mail but delivers nothing).
 Run as root:  python3 tools/pftest/relay.py [count]      (count = messages to send, default 1)
@@ -65,7 +65,7 @@ try:
     pw0 = [l for l in open(f"{P}/ab.log") if "temporary password" in l][0].split()[-1]
     check("admin login", api("POST", "/auth/login", {"username": "admin", "password": pw0})[0] == 200)
     api("POST", "/me/password", {"current": pw0, "new": PW})
-    check("source 127.0.0.1 added", api("POST", "/sources", {"name": "test-platform", "cidrs": "127.0.0.1"})[0] == 200)
+    check("source 127.0.0.1 added", api("POST", "/sources", {"name": "test-sender", "cidrs": "127.0.0.1"})[0] == 200)
     check("client with one mask and one destination", api("POST", "/clients", {"ref": "123", "name": "T", "emails": [REAL], "aliases": [MASK_ALIAS]})[0] == 200)
     time.sleep(0.5)
     if SHOW: sh("postconf", "-c", f"{P}/etc", "-e", "defer_transports=smtp"); sh("postfix", "-c", f"{P}/etc", "reload"); time.sleep(1)
@@ -75,7 +75,7 @@ try:
         s.sendmail(FROM, [MASK],
                    f"From: {FROM}\r\nTo: {MASK}\r\nSubject: AliasBox relay test {i} ({stamp})\r\nMessage-ID: <relaytest-{i}-{int(time.time())}@{FROM.split('@')[1]}>\r\n\r\n"
                    f"Hello,\r\n\r\nThis is test message {i} sent through AliasBox at {stamp}.\r\n"
-                   f"The platform addressed it to the masked address {MASK}; AliasBox resolved that to the client's real address and handed it to the relay.\r\n")
+                   f"The sending system addressed it to the masked address {MASK}; AliasBox resolved that to the client's real address and handed it to the relay.\r\n")
         s.quit(); sent += 1
     if SHOW:
         time.sleep(2)

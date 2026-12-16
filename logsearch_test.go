@@ -47,7 +47,7 @@ func logFixture(t *testing.T, a *App) (rot time.Time) {
 		fmt.Sprintf("%s mx postfix/smtpd[9]: NOQUEUE: reject: RCPT from x[198.51.100.99]: 550 5.1.1 <ghost@clients.example.test>: Unknown recipient; from=<a@b.c> to=<ghost@clients.example.test>", now.Add(-30*time.Minute).Format("Jan _2 15:04:05")),
 	}
 	os.WriteFile(a.cfg.MailLog, []byte(strings.Join(live, "\n")+"\n"), 0o640)
-	ev := ActEvent{TS: now.UTC().Add(-2 * time.Hour), Action: "mail.received", IP: "203.0.113.5", Sender: "alerts@trading.example", QueueID: "AAAAAAAAAA1", Source: "platform"}
+	ev := ActEvent{TS: now.UTC().Add(-2 * time.Hour), Action: "mail.received", IP: "203.0.113.5", Sender: "alerts@trading.example", QueueID: "AAAAAAAAAA1", Source: "sender"}
 	b, _ := jsonLine(ev)
 	os.WriteFile(filepath.Join(a.cfg.LogDir, actFileName(ev.TS.Format("2006-01-02"))), []byte(b+"\n"), 0o640)
 	return rot
@@ -333,8 +333,8 @@ func TestMaskLineHidesNonASCIIAndDomainLiteralAddresses(t *testing.T) {
 		}
 	}
 	// what must stay readable: our masking domains, the discard domain and the envelope sender
-	got := a.maskLine("from=<alerts@platform.example> to=<x@gmail.com> orig_to=<mask1@notify.maskdomain.local>: dropped@discard.aliasbox.invalid.")
-	for _, keep := range []string{"alerts@platform.example", "mask1@notify.maskdomain.local", "dropped@discard.aliasbox.invalid"} {
+	got := a.maskLine("from=<alerts@sender.example> to=<x@gmail.com> orig_to=<mask1@notify.maskdomain.local>: dropped@discard.aliasbox.invalid.")
+	for _, keep := range []string{"alerts@sender.example", "mask1@notify.maskdomain.local", "dropped@discard.aliasbox.invalid"} {
 		if !strings.Contains(got, keep) {
 			t.Errorf("%q should stay readable: %s", keep, got)
 		}
@@ -392,7 +392,7 @@ func TestMaskLineMasksTokensWithSeveralAtSignsEvenWhenTheLastDomainIsOurs(t *tes
 	for _, line := range []string{
 		"to=<real1@gmail.com@notify.maskdomain.local> status=bounced",
 		"rejected real1@gmail.com@notify.maskdomain.local: no such user",
-		"from=<real1@gmail.com@platform.example> size=100",
+		"from=<real1@gmail.com@sender.example> size=100",
 		"to=<real1@gmail.com@dropped@discard.aliasbox.invalid>",
 	} {
 		got := a.maskLine(line)
@@ -401,8 +401,8 @@ func TestMaskLineMasksTokensWithSeveralAtSignsEvenWhenTheLastDomainIsOurs(t *tes
 		}
 	}
 	// single-address tokens on our domains and the sender stay readable
-	got := a.maskLine("from=<alerts@platform.example> orig_to=<mask1@notify.maskdomain.local>")
-	if !strings.Contains(got, "alerts@platform.example") || !strings.Contains(got, "mask1@notify.maskdomain.local") {
+	got := a.maskLine("from=<alerts@sender.example> orig_to=<mask1@notify.maskdomain.local>")
+	if !strings.Contains(got, "alerts@sender.example") || !strings.Contains(got, "mask1@notify.maskdomain.local") {
 		t.Errorf("single-address tokens must stay readable: %s", got)
 	}
 }

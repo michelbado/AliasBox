@@ -410,7 +410,7 @@ func inspectCert(in certInput, hosts []hostCheck, now time.Time) *certBundle {
 		}
 	}
 	if s.SelfSigned {
-		b.warnf("self-signed: clients and platforms that verify certificates will refuse it; only use it where nobody verifies the certificate")
+		b.warnf("self-signed: clients and sending systems that verify certificates will refuse it; only use it where nobody verifies the certificate")
 	} else {
 		inter := x509.NewCertPool()
 		for _, c := range chain[1:] {

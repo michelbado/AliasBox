@@ -52,7 +52,7 @@ func TestSMTPLoginCredentialsAndPasswordFile(t *testing.T) {
 	a := authApp(t, true)
 	su := a.newHTTP(t)
 	su.login("boss", "Passw0rd-long-enough")
-	id := a.mkSource(t, su, "mobile-platform", "198.51.100.0/24")
+	id := a.mkSource(t, su, "mobile-sender", "198.51.100.0/24")
 	code, out := su.do("POST", "/api/v1/sources/"+id+"/login", nil)
 	if code != 200 {
 		t.Fatalf("create login: %d %v", code, out)
@@ -150,7 +150,7 @@ func TestSMTPLoginOffChangesNothing(t *testing.T) {
 	a := authApp(t, false)
 	su := a.newHTTP(t)
 	su.login("boss", "Passw0rd-long-enough")
-	id := a.mkSource(t, su, "platform-a", "198.51.100.0/24")
+	id := a.mkSource(t, su, "sender-a", "198.51.100.0/24")
 	if code, out := su.do("POST", "/api/v1/sources/"+id+"/login", nil); code != 409 || !strings.Contains(out["error"].(string), "ALIASBOX_SMTP_AUTH") {
 		t.Fatalf("creating a login while off: %d %v", code, out)
 	}
@@ -167,7 +167,7 @@ func TestSMTPLoginOffChangesNothing(t *testing.T) {
 	if got := a.policyDecide(map[string]string{"client_address": "192.0.2.50", "protocol_state": "CONNECT"}); !strings.HasPrefix(got, "550") {
 		t.Fatalf("off: unknown address at connect: %q", got)
 	}
-	if got := a.policyDecide(map[string]string{"client_address": "192.0.2.50", "protocol_state": "RCPT", "sasl_username": "src-1-platform-a", "recipient": "123@clients.example.test"}); !strings.HasPrefix(got, "550") {
+	if got := a.policyDecide(map[string]string{"client_address": "192.0.2.50", "protocol_state": "RCPT", "sasl_username": "src-1-sender-a", "recipient": "123@clients.example.test"}); !strings.HasPrefix(got, "550") {
 		t.Fatalf("off: a login name must mean nothing: %q", got)
 	}
 	_, list := su.do("GET", "/api/v1/sources", nil)
@@ -180,8 +180,8 @@ func TestSMTPLoginPolicyMapsLoginToSource(t *testing.T) {
 	a := authApp(t, true)
 	su := a.newHTTP(t)
 	su.login("boss", "Passw0rd-long-enough")
-	a.addSource(t, "ip-platform", "203.0.113.0/24")
-	id := a.mkSource(t, su, "roaming-platform", "198.51.100.0/24")
+	a.addSource(t, "ip-sender", "203.0.113.0/24")
+	id := a.mkSource(t, su, "roaming-sender", "198.51.100.0/24")
 	_, out := su.do("POST", "/api/v1/sources/"+id+"/login", nil)
 	user := out["user"].(string)
 	rcpt := func(ip, sasl string) string {
@@ -232,7 +232,7 @@ func TestSMTPLoginUsesTheSourcesLimits(t *testing.T) {
 	a := authApp(t, true)
 	su := a.newHTTP(t)
 	su.login("boss", "Passw0rd-long-enough")
-	id := a.mkSource(t, su, "roaming-platform", "198.51.100.0/24")
+	id := a.mkSource(t, su, "roaming-sender", "198.51.100.0/24")
 	_, out := su.do("POST", "/api/v1/sources/"+id+"/login", nil)
 	user := out["user"].(string)
 	at := map[string]string{"client_address": "192.0.2.50", "protocol_state": "RCPT", "recipient": "123@clients.example.test", "sasl_username": user}

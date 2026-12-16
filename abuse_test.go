@@ -23,8 +23,8 @@ func rcpt(a *App, ip string) string {
 func abuseApp(t *testing.T) *App {
 	t.Helper()
 	a := newTestApp(t)
-	a.addSource(t, "trading-platform", "198.51.100.0/24")
-	a.addSource(t, "other-platform", "203.0.113.0/24")
+	a.addSource(t, "main-sender", "198.51.100.0/24")
+	a.addSource(t, "other-sender", "203.0.113.0/24")
 	a.addClient(t, "123", []string{"real1@email.local"}, "123@clients.example.test")
 	return a
 }
@@ -44,7 +44,7 @@ func TestAbuseSourceWithoutLimitsIsNeverTouched(t *testing.T) {
 		t.Fatalf("exempt sources must not appear in alert observations: %v", a.abuseObs(time.Now()))
 	}
 	// mode none with numbers left over from earlier is still exempt
-	a.setLimits(t, "trading-platform", "none", 1, 1)
+	a.setLimits(t, "main-sender", "none", 1, 1)
 	for i := 0; i < 50; i++ {
 		if rcpt(a, "198.51.100.7") != "DUNNO" {
 			t.Fatal("mode none must ignore stored numbers")
@@ -54,7 +54,7 @@ func TestAbuseSourceWithoutLimitsIsNeverTouched(t *testing.T) {
 
 func TestAbuseEnforceDefersTemporarilyAndRecovers(t *testing.T) {
 	a := abuseApp(t)
-	a.setLimits(t, "trading-platform", "enforce", 5, 0)
+	a.setLimits(t, "main-sender", "enforce", 5, 0)
 	for i := 0; i < 5; i++ {
 		if got := rcpt(a, "198.51.100.7"); got != "DUNNO" {
 			t.Fatalf("within the limit: %q", got)
@@ -80,7 +80,7 @@ func TestAbuseEnforceDefersTemporarilyAndRecovers(t *testing.T) {
 
 func TestAbuseHourlyLimitAndAlertOnlyMode(t *testing.T) {
 	a := abuseApp(t)
-	a.setLimits(t, "trading-platform", "alert", 0, 3)
+	a.setLimits(t, "main-sender", "alert", 0, 3)
 	for i := 0; i < 10; i++ {
 		if got := rcpt(a, "198.51.100.7"); got != "DUNNO" {
 			t.Fatalf("alert-only mode must never hold mail back: %q", got)
@@ -88,16 +88,16 @@ func TestAbuseHourlyLimitAndAlertOnlyMode(t *testing.T) {
 	}
 	var lvl, det string
 	for _, o := range a.abuseObs(time.Now()) {
-		if o.component == "source:trading-platform" {
+		if o.component == "source:main-sender" {
 			lvl, det = o.level, o.detail
 		}
 	}
 	if lvl != "warn" || !strings.Contains(det, "not held back") {
 		t.Fatalf("alert observation: %q %q", lvl, det)
 	}
-	a.setLimits(t, "trading-platform", "enforce", 0, 3)
+	a.setLimits(t, "main-sender", "enforce", 0, 3)
 	for _, o := range a.abuseObs(time.Now()) {
-		if o.component == "source:trading-platform" && o.level != "crit" {
+		if o.component == "source:main-sender" && o.level != "crit" {
 			t.Fatalf("an enforcing source that is deferring mail must be critical: %v", o)
 		}
 	}

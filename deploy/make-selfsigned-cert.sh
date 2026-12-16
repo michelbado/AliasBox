@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Self-signed certificate for LABS and first tests only (platforms usually do not verify the certificate of the
+# Self-signed certificate for LABS and first tests only (sending systems usually do not verify the certificate of the
 # gateway they send to, but production should use a certificate from your CA or Let's Encrypt).
 #   sudo ./deploy/make-selfsigned-cert.sh <host name> [directory, default /etc/aliasbox/tls]
 # Writes <dir>/fullchain.pem and <dir>/privkey.pem (key readable by root only). Use them for ALIASBOX_SMTP_TLS_CERT /

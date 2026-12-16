@@ -26,11 +26,11 @@ case "$WRAPPER" in yes|no) ;; *) echo "ALIASBOX_RELAY_TLS_WRAPPER must be yes or
 apply() { "${PC[@]}" -e "$@"; }
 fail() { echo "$*" >&2; exit 2; }
 
-# --- inbound TLS: platforms -> AliasBox on port 25 (STARTTLS) ---
+# --- inbound TLS: sending systems -> AliasBox on port 25 (STARTTLS) ---
 #   ALIASBOX_SMTP_TLS_CERT / ALIASBOX_SMTP_TLS_KEY   PEM files (certificate chain, private key; readable by root)
 #   ALIASBOX_SMTP_TLS = none | may | encrypt         default: may when a certificate is configured, otherwise none
-#       may      offer STARTTLS; platforms that cannot use TLS can still connect in clear
-#       encrypt  require STARTTLS: a platform that does not use TLS is refused (530)
+#       may      offer STARTTLS; sending systems that cannot use TLS can still connect in clear
+#       encrypt  require STARTTLS: a sending system that does not use TLS is refused (530)
 #   ALIASBOX_SMTP_TLS_MIN = TLSv1.2 (default) | TLSv1.3 | TLSv1.1 | TLSv1   oldest protocol accepted
 IN_CERT="${ALIASBOX_SMTP_TLS_CERT:-}"; IN_KEY="${ALIASBOX_SMTP_TLS_KEY:-}"; IN_MIN="${ALIASBOX_SMTP_TLS_MIN:-TLSv1.2}"
 IN_MODE="${ALIASBOX_SMTP_TLS:-}"
@@ -81,7 +81,7 @@ if [ "$IN_MODE" != none ]; then
 fi
 
 # Failure notices (Postfix tells the envelope sender that a recipient was refused for good): the sender is always ALIASBOX_ENVELOPE_FROM,
-# never the platform. ALIASBOX_BOUNCE_DELIVERY decides where the notice goes:
+# never the sending system. ALIASBOX_BOUNCE_DELIVERY decides where the notice goes:
 #   discard (default)  nowhere: no relay traffic, nothing to loop, and the notice (which quotes the real address) is not stored anywhere;
 #                      the failure stays visible in the Postfix log, the Bounces page, the dashboard counters and log search
 #   mailbox            delivered through the relay to ALIASBOX_ENVELOPE_FROM, which must then be a mailbox somebody reads
@@ -173,10 +173,10 @@ apply "smtpd_client_restrictions=check_policy_service inet:$POL" \
       "smtpd_recipient_restrictions=reject_non_fqdn_recipient, check_policy_service inet:$POL, reject_unauth_destination" \
       "smtpd_policy_service_default_action=451 4.3.5 policy service unavailable"
 
-# --- SMTP login for platforms without a fixed address (B-019): Postfix asks the AliasBox auth service (Dovecot, auth only) ---
+# --- SMTP login for sending systems without a fixed address (B-019): Postfix asks the AliasBox auth service (Dovecot, auth only) ---
 #   ALIASBOX_SMTP_AUTH = false (default) | true    off: nothing is offered and nothing extra runs
 #   ALIASBOX_SMTP_AUTH_SOCKET   Dovecot's auth socket as Postfix sees it (default private/aliasbox-auth, relative to the queue directory)
-#   ALIASBOX_SMTP_AUTH_RATE     optional: login attempts per minute and client address, beyond that Postfix answers 450 (default 0 = no limit: a platform
+#   ALIASBOX_SMTP_AUTH_RATE     optional: login attempts per minute and client address, beyond that Postfix answers 450 (default 0 = no limit: a sending system
 #                               that logs in on every connection at high volume needs thousands per minute; Dovecot already delays repeated failures
 #                               and ALIASBOX_SMTP_CLIENT_CONNS bounds parallel connections. Postfix never applies it to $mynetworks, i.e. loopback)
 #   ALIASBOX_SMTP_AUTH_ALLOW_PLAIN = true   lab only: also offer AUTH without TLS (default: AUTH is offered only after STARTTLS / on SMTPS)
@@ -199,7 +199,7 @@ fi
 
 # --- delivery: everything leaves through the relay; only the ENVELOPE sender is rewritten ---
 # Postfix's own senders (null sender, MAILER-DAEMON/double-bounce at this host) are never rewritten (C-066);
-# the host name is matched exactly so a platform cannot opt out of the rewrite with a look-alike sender, and
+# the host name is matched exactly so a sending system cannot opt out of the rewrite with a look-alike sender, and
 # smtpd refuses those two senders from the network. "$$" is a literal "$" in main.cf.
 HOST_RE=$(printf '%s' "$ALIASBOX_HOSTNAME" | sed 's/[.]/\\./g')
 apply "relayhost=$RELAYHOST" \

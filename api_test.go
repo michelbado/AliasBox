@@ -55,7 +55,7 @@ func TestAPIRolesAndMasking(t *testing.T) {
 	}
 
 	// integration API key: may manage clients, cannot reveal addresses or touch users
-	_, k := sa.do("POST", "/api/v1/apikeys", map[string]any{"name": "platform-key"})
+	_, k := sa.do("POST", "/api/v1/apikeys", map[string]any{"name": "sender-key"})
 	key := a.newHTTP(t)
 	key.bearer = k["key"].(string)
 	code, o := key.do("POST", "/api/v1/clients", map[string]any{"ref": "456", "emails": []string{"x.y@example.com"}})

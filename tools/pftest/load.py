@@ -35,7 +35,7 @@ env = dict(os.environ, ALIASBOX_2FA_REQUIRED_ROLES="none", ALIASBOX_DOMAINS="not
            ALIASBOX_LOG_DIR=f"{P}/ab/log", ALIASBOX_COOKIE_SECURE="false", ALIASBOX_SMTP_CHECK=f"127.0.0.1:{SMTP}", ALIASBOX_POSTFIX_CONFIG_DIR=f"{P}/etc",
            ALIASBOX_HTTP_ADDR=f"127.0.0.1:{HTTP}", ALIASBOX_MAP_ADDR=f"127.0.0.1:{MAPP}", ALIASBOX_POLICY_ADDR=f"127.0.0.1:{POLP}")
 
-FROM = "alerts@platform.example"
+FROM = "alerts@sender.example"
 if REAL:
     budget = int(sys.argv[2]) if len(sys.argv) > 2 else 300
     CONCS = [int(x) for x in sys.argv[3:]] or [20, 60]
@@ -473,7 +473,7 @@ try:
 
     print("== A. closed loop, persistent connections (how fast can it go?)")
     for w in (2, 5, 10, 20, 40): stage(f"persistent, {w} senders", "-workers", w, "-duration", f"{D}s")
-    print("\n== B. closed loop, a NEW connection for every mail (how many platforms behave)")
+    print("\n== B. closed loop, a NEW connection for every mail (how many sending systems behave)")
     for w in (5, 10, 20, 40): stage(f"conn-per-mail, {w} senders", "-workers", w, "-reuse", 1, "-duration", f"{D}s")
     best = max((r for r in rows if r["stage"].startswith("persistent")), key=lambda r: r["rate"])["rate"]
     print(f"\n== C. open loop at fixed rates, persistent connections (does it hold a rate without a hiccup?)  [measured max {best:.0f}/s]")

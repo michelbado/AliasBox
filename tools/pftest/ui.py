@@ -58,14 +58,14 @@ try:
     # seed through the API; the screens themselves are exercised in the browser below
     api("POST", "/auth/login", {"username": "admin", "password": pw0})
     api("POST", "/me/password", {"current": pw0, "new": PW})
-    api("POST", "/sources", {"name": "sample-platform", "cidrs": "127.0.0.1"})
+    api("POST", "/sources", {"name": "sample-sender", "cidrs": "127.0.0.1"})
     api("POST", "/clients", {"ref": "123", "name": "Sample Account", "emails": [GMAIL, HOTMAIL]})
     api("POST", "/users", {"username": "auditor1", "role": "auditor", "password": "auditor-temp-pass-1"})
     time.sleep(0.5)
     for i in range(3):
         s = smtplib.SMTP("127.0.0.1", SMTP)
-        s.sendmail("alerts@platform.example", ["123@clients.example.test"],
-                   f"From: alerts@platform.example\r\nTo: 123@clients.example.test\r\nSubject: n{i}\r\n\r\nx\r\n")
+        s.sendmail("alerts@sender.example", ["123@clients.example.test"],
+                   f"From: alerts@sender.example\r\nTo: 123@clients.example.test\r\nSubject: n{i}\r\n\r\nx\r\n")
         s.quit()
     time.sleep(2)
 
@@ -193,8 +193,8 @@ try:
         pg.wait_for_selector("text=/no log seals recorded yet|sealed log files/")
         check("mail log verification can be run from the audit page", True)
         pg.click("nav >> text=Sources")
-        pg.wait_for_selector("td:has-text('sample-platform')")
-        check("sources page lists the platform", True)
+        pg.wait_for_selector("td:has-text('sample-sender')")
+        check("sources page lists the sending system", True)
         check("the SMTP login column is hidden while the feature is off", "SMTP login" not in pg.inner_text("main"), pg.inner_text("main")[:200])
         check("a source is never limited by default", "never limited" in pg.inner_text("main"), pg.inner_text("main")[:300])
         pg.click("nav >> text=Trusted logins")
@@ -226,10 +226,10 @@ try:
         pg.click("nav >> text=API keys")
         pg.wait_for_selector("h3:has-text('API keys')")
         check("api keys page renders", True)
-        pg.fill("input >> nth=0", "platform-key")
-        pg.fill("input[placeholder^='your platform']", "203.0.113.5")
+        pg.fill("input >> nth=0", "sender-key")
+        pg.fill("input[placeholder^='address of your sending system']", "203.0.113.5")
         pg.click("button:has-text('Create')")
-        pg.wait_for_selector("td:has-text('platform-key')")
+        pg.wait_for_selector("td:has-text('sender-key')")
         check("a key created with an address list and a limit shows both", "203.0.113.5" in pg.inner_text("main") and "0 / 10000" in pg.inner_text("main"), pg.inner_text("main")[:400])
         # two-factor sign-in: set up from the Account page, then sign in with password + code
         pg.click("nav >> text=Account")

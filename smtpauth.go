@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-// SMTP login for platforms without a fixed address (B-019). Only when ALIASBOX_SMTP_AUTH=true:
+// SMTP login for sending systems without a fixed address (B-019). Only when ALIASBOX_SMTP_AUTH=true:
 //   * each Source can have a login (user name + a generated password, shown once); AliasBox stores only a salted hash;
 //   * AliasBox writes the list of logins as a Dovecot passwd-file (ALIASBOX_SMTP_AUTH_FILE); a small auth-only Dovecot
 //     (deploy/dovecot-auth.sh) checks passwords for Postfix, with its answers cached;
@@ -174,7 +174,7 @@ func (a *App) checkSMTPAuth() compStatus {
 	}
 	c, err := net.DialTimeout("unix", sock, time.Second)
 	if err != nil {
-		return compStatus{"smtp_auth", "crit", "the SMTP login service (Dovecot) does not answer: platforms that log in are refused (their mail is deferred)"}
+		return compStatus{"smtp_auth", "crit", "the SMTP login service (Dovecot) does not answer: sending systems that log in are refused (their mail is deferred)"}
 	}
 	c.Close()
 	if _, err := os.Stat(a.cfg.SMTPAuthFile); err != nil {

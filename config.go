@@ -47,7 +47,7 @@ type Config struct {
 	AllowRemoteHooks bool
 	// Alert webhooks may point at private/local addresses and use plain http (labs, an internal chat server). Default: https and public addresses only.
 	AlertAllowPrivate bool
-	SMTPAuth          bool     // platforms may log in (SMTP AUTH through Dovecot) instead of being recognised by IP only (B-019)
+	SMTPAuth          bool     // sending systems may log in (SMTP AUTH through Dovecot) instead of being recognised by IP only (B-019)
 	SMTPAuthFile      string   // password list written for Dovecot (only when SMTPAuth is on)
 	SMTPAuthGroup     string   // group given to that file so the Dovecot auth process can read it (default dovecot; best effort)
 	SMTPAuthSocket    string   // Dovecot auth socket as Postfix sees it (relative to the queue directory) - probed by the health check

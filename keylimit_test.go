@@ -137,7 +137,7 @@ func TestAPIKeyUnlimitedWhenZero(t *testing.T) {
 func TestAPIKeyDestinationChangesRaiseAlert(t *testing.T) {
 	a := keyApp(t)
 	a.setAlertSetting("key_changes_max", "2")
-	k, id := a.newKeyClient(t, map[string]any{"name": "platform", "role": "integration", "write_per_hour": 0})
+	k, id := a.newKeyClient(t, map[string]any{"name": "sender", "role": "integration", "write_per_hour": 0})
 	var ids []string
 	for i := 0; i < 4; i++ {
 		_, out := k.do("POST", "/api/v1/clients", map[string]any{"ref": "d" + strconv.Itoa(i), "emails": []string{"real1@email.local"}})
@@ -145,7 +145,7 @@ func TestAPIKeyDestinationChangesRaiseAlert(t *testing.T) {
 	}
 	level := func() string {
 		for _, o := range a.keyChangeObs(time.Now()) {
-			if o.component == "key:platform" {
+			if o.component == "key:sender" {
 				return o.level
 			}
 		}
@@ -183,7 +183,7 @@ func TestAPIKeyDestinationChangesRaiseAlert(t *testing.T) {
 	obs := a.alertObservations(time.Now())
 	found := false
 	for _, o := range obs {
-		if o.kind == "key_changes" && o.component == "key:platform" && o.level == "warn" && !strings.Contains(o.detail, "@") {
+		if o.kind == "key_changes" && o.component == "key:sender" && o.level == "warn" && !strings.Contains(o.detail, "@") {
 			found = true
 		}
 	}

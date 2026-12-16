@@ -83,7 +83,7 @@ try:
     # --- unauthorized until a source exists
     code, msg = send("x@notify.maskdomain.local")
     check("sender IP not in any source is refused (550)", code == 550, (code, msg))
-    check("create source", api("POST", "/sources", {"name": "trading-platform", "cidrs": "127.0.0.1"})[0] == 200)
+    check("create source", api("POST", "/sources", {"name": "main-sender", "cidrs": "127.0.0.1"})[0] == 200)
     time.sleep(0.5)
 
     # --- fan-out
@@ -127,7 +127,7 @@ try:
     rej = api("GET", "/logs/search?q=nobody@notify.maskdomain.local")[1]
     check("search finds rejected attempts (no queue id)", len(rej.get("events", [])) >= 1)
 
-    # --- inbound TLS: STARTTLS on the platform-facing port (certificate configured -> "may"; then switched to "encrypt")
+    # --- inbound TLS: STARTTLS on the sender-facing port (certificate configured -> "may"; then switched to "encrypt")
     import ssl
     tctx = ssl.create_default_context(); tctx.check_hostname = False; tctx.verify_mode = ssl.CERT_NONE   # self-signed test certificate
     def send_tls(subj, use_tls=True):
@@ -146,7 +146,7 @@ try:
     n0 = len(relay_lines()); code, ver = send_tls("tls-may")
     check("mail sent over STARTTLS (TLS 1.2 or 1.3) is accepted and relayed", code == 250 and ver in ("TLSv1.2", "TLSv1.3") and wait(lambda: len(relay_lines()) > n0), (code, ver))
     check("Postfix logs the inbound TLS session", wait(lambda: "TLS connection established from" in open(f"{P}/log/mail.log").read(), 5))
-    check("clear text is still accepted in 'may' mode (platforms without TLS)", send_tls("plain-may", use_tls=False)[0] == 250)
+    check("clear text is still accepted in 'may' mode (sending systems without TLS)", send_tls("plain-may", use_tls=False)[0] == 250)
     sh("postconf", "-c", f"{P}/etc", "-e", "smtpd_tls_security_level=encrypt"); sh("postfix", "-c", f"{P}/etc", "reload"); time.sleep(1.5)
     code, msg = send_tls("plain-encrypt", use_tls=False)
     check("'encrypt' mode refuses a client that does not use TLS (530)", code == 530, (code, msg))

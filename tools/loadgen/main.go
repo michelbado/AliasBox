@@ -33,7 +33,7 @@ func main() {
 	reuse := flag.Int("reuse", 1000, "mails per connection before reconnecting (1 = a new connection for every mail)")
 	masks := flag.Int("masks", 1000, "number of masked addresses u0001..uNNNN to pick from")
 	domain := flag.String("domain", "notify.maskdomain.local", "masking domain")
-	from := flag.String("from", "alerts@platform.example", "envelope and header sender")
+	from := flag.String("from", "alerts@sender.example", "envelope and header sender")
 	size := flag.Int("size", 1500, "approximate body size in bytes")
 	count := flag.Int64("count", 0, "stop after this many mails (0 = run for -duration); use it for a real relay with a monthly quota")
 	idsFile := flag.String("ids", "", "append the Message-ID of every mail the gateway accepted (250 after DATA) to this file: exact accounting for crash tests")

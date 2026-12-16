@@ -9,7 +9,7 @@ import (
 // Abuse limits per source (B-027), counted in the policy service. Design rule: a source whose mode is "none" (the default for
 // every source) is exempt in the strongest sense: abuseCheck returns before touching any counter, so nothing about it
 // can ever be limited, deferred or even counted. Modes:
-//   none    - never counted, never limited (the safe choice for trusted platforms)
+//   none    - never counted, never limited (the safe choice for trusted sending systems)
 //   alert   - counted; exceeding the limit raises an alert, mail is never held back
 //   enforce - counted; over the limit the RCPT is answered 450 (temporary: the sender keeps the mail and retries, nothing is lost)
 // The unit is recipients per minute / per hour. A deferred recipient is not counted, so the rate recovers by itself.

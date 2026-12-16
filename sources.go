@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 )
 
-// Source = a sending platform allowed to submit mail (identified by its IP/CIDR).
+// Source = a sending system allowed to submit mail (identified by its IP/CIDR).
 type Source struct {
 	ID   int64
 	Name string

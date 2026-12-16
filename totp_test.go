@@ -195,7 +195,7 @@ func TestTwoFactorAPIKeysAreUnaffected(t *testing.T) {
 	su := a.newHTTP(t)
 	_, o := f.password()
 	su.do("POST", "/api/v1/auth/login/2fa", map[string]string{"mfa_token": o["mfa_token"].(string), "code": f.code(1)})
-	code, out := su.do("POST", "/api/v1/apikeys", map[string]any{"name": "platform", "role": "integration"})
+	code, out := su.do("POST", "/api/v1/apikeys", map[string]any{"name": "sender", "role": "integration"})
 	if code != 200 {
 		t.Fatalf("create key: %d %v", code, out)
 	}

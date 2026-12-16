@@ -126,7 +126,7 @@ func (a *App) checkPolicy() compStatus {
 func (a *App) checkSMTP() compStatus {
 	d, err := probeTCP(a.cfg.SMTPCheck)
 	if err != nil {
-		return compStatus{"postfix_smtp", "crit", "Postfix is not accepting SMTP connections: platforms cannot deliver"}
+		return compStatus{"postfix_smtp", "crit", "Postfix is not accepting SMTP connections: sending systems cannot deliver"}
 	}
 	return compStatus{"postfix_smtp", "ok", fmt.Sprintf("SMTP port accepting connections (%d ms)", d.Milliseconds())}
 }
@@ -144,7 +144,7 @@ func probeAddrForSMTPS(v string) string {
 func (a *App) checkSMTPS() compStatus {
 	d, err := probeTCP(probeAddrForSMTPS(a.cfg.SMTPSAddr))
 	if err != nil {
-		return compStatus{"postfix_smtps", "crit", "Postfix is not accepting connections on the implicit-TLS (SSL on connect) port: platforms that use it cannot deliver"}
+		return compStatus{"postfix_smtps", "crit", "Postfix is not accepting connections on the implicit-TLS (SSL on connect) port: sending systems that use it cannot deliver"}
 	}
 	return compStatus{"postfix_smtps", "ok", fmt.Sprintf("implicit-TLS port accepting connections (%d ms)", d.Milliseconds())}
 }

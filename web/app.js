@@ -200,7 +200,7 @@ function clientDialog(id, done) {
     });
     const newAl = h('input', { placeholder: 'new masked address' });
     dlg.replaceChildren(h('h3', {}, id ? 'Client ' + c.ref : 'New client'), box,
-      h('div', { class: 'row' }, h('label', {}, 'Ref (your platform id)', ref), h('label', {}, 'Name', name)),
+      h('div', { class: 'row' }, h('label', {}, 'Ref (the id in your sending system)', ref), h('label', {}, 'Name', name)),
       h('label', {}, c.emails_full ? 'Destination addresses (all receive each mail)' : 'Destinations (masked for your role)', emails),
       !id && h('p', {}, h('label', {}, 'Masked address(es)', al)),
       id && h('h3', {}, 'Masked addresses (' + c.alias_count + ')'),
@@ -267,7 +267,7 @@ async function bouncesView(main) {
   }
   const lab = (t, el) => h('label', {}, t, el);
   main.replaceChildren(box, h('div', { class: 'card' }, h('h2', {}, 'Bounces'),
-    h('p', { class: 'mut' }, 'Recipients the relay refused for good (no such mailbox, blocked, quota, unverified sender). The platform is never told: failure notices go to the envelope address only (setting ALIASBOX_BOUNCE_DELIVERY). A message that stayed in the queue until it expired is listed with its queue id: look it up in Log search.'),
+    h('p', { class: 'mut' }, 'Recipients the relay refused for good (no such mailbox, blocked, quota, unverified sender). The sending system is never told: failure notices go to the envelope address only (setting ALIASBOX_BOUNCE_DELIVERY). A message that stayed in the queue until it expired is listed with its queue id: look it up in Log search.'),
     h('div', { class: 'row' }, lab('Period', days), lab('Client', client), lab('Masked address', alias), h('button', { on: { click: guard(box, run) } }, 'Show'))), out);
   await run();
 }
@@ -421,7 +421,7 @@ async function sources(main) {
   const n = h('input'), c = h('input', { placeholder: '203.0.113.5, 10.0.0.0/24' });
   async function showLogin(id) {
     const r = await api('POST', '/sources/' + id + '/login');
-    box.replaceChildren(secretBox('SMTP login', [['user name', r.user], ['password', r.password]]), h('p', { class: 'mut' }, 'Give these to the platform: SMTP server = this host, port 25 (or the SSL port), STARTTLS first, then AUTH PLAIN or LOGIN. The login works from any address. The password cannot be shown again.'));
+    box.replaceChildren(secretBox('SMTP login', [['user name', r.user], ['password', r.password]]), h('p', { class: 'mut' }, 'Give these to the sending system: SMTP server = this host, port 25 (or the SSL port), STARTTLS first, then AUTH PLAIN or LOGIN. The login works from any address. The password cannot be shown again.'));
     await load();
   }
   async function load() {
@@ -434,7 +434,7 @@ async function sources(main) {
       h('td', { class: 'acts' },
         h('button', { class: 'sec', on: { click: guard(box, async () => { const v = prompt('Allowed IPs/CIDRs (comma separated)', x.cidrs); if (v !== null) { await api('PATCH', '/sources/' + x.id, { cidrs: v }); await load(); } }) } }, 'Edit IPs'),
         h('button', { class: 'sec', on: { click: guard(box, async () => {
-          const m = prompt('Abuse limits for ' + x.name + '.\nnone = never limited, never even counted (safest for trusted platforms)\nalert = only alert when over the limit, mail is never held back\nenforce = over the limit the sender is told to retry later (temporary, nothing is lost)', x.limit_mode);
+          const m = prompt('Abuse limits for ' + x.name + '.\nnone = never limited, never even counted (safest for trusted sending systems)\nalert = only alert when over the limit, mail is never held back\nenforce = over the limit the sender is told to retry later (temporary, nothing is lost)', x.limit_mode);
           if (m === null) return;
           const body = { limit_mode: m.trim() };
           if (body.limit_mode !== 'none') { const a = prompt('Recipients per minute (0 = no limit)', x.limit_per_minute); if (a === null) return; const b = prompt('Recipients per hour (0 = no limit)', x.limit_per_hour); if (b === null) return; body.limit_per_minute = parseInt(a, 10) || 0; body.limit_per_hour = parseInt(b, 10) || 0; }
@@ -442,7 +442,7 @@ async function sources(main) {
         h('button', { class: 'sec', on: { click: guard(box, async () => { await api('PATCH', '/sources/' + x.id, { disabled: !x.disabled }); await load(); }) } }, x.disabled ? 'Enable' : 'Disable'),
         h('button', { class: 'danger', on: { click: guard(box, async () => { if (confirm('Delete source ' + x.name + '?')) { await api('DELETE', '/sources/' + x.id); await load(); } }) } }, 'Delete')))))));
   }
-  main.replaceChildren(box, h('div', { class: 'card' }, h('h3', {}, 'Allowed senders (platforms that may submit mail to AliasBox, by IP address)'),
+  main.replaceChildren(box, h('div', { class: 'card' }, h('h3', {}, 'Allowed senders (sending systems that may submit mail to AliasBox, by IP address)'),
     h('div', { class: 'row' }, h('label', {}, 'Name', n), h('label', {}, 'Allowed IPs / CIDRs', c),
       h('button', { on: { click: guard(box, async () => { await api('POST', '/sources', { name: n.value, cidrs: c.value }); notice(box, 'Source added', true); n.value = c.value = ''; await load(); }) } }, 'Add'))), card);
   await load();
@@ -666,7 +666,7 @@ async function certsView(main) {
 async function keys(main) {
   const box = h('div'), card = h('div', { class: 'card' });
   const n = h('input'), role = h('select', {}, ['integration', 'monitor', 'admin', 'auditor', 'superadmin'].map(r => h('option', {}, r)));
-  const ips = h('input', { placeholder: 'your platform server, e.g. 203.0.113.5 (empty = any address)' }), lim = h('input', { type: 'number', min: 0, value: 10000, class: 'short' });
+  const ips = h('input', { placeholder: 'address of your sending system, e.g. 203.0.113.5 (empty = any address)' }), lim = h('input', { type: 'number', min: 0, value: 10000, class: 'short' });
   async function load() {
     const d = await api('GET', '/apikeys');
     card.replaceChildren(h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Role', 'Allowed from', 'Changes per hour', 'Last used', 'Status', ''].map(x => h('th', {}, x)))), h('tbody', {}, d.items.map(x => h('tr', {},
@@ -680,8 +680,8 @@ async function keys(main) {
         h('button', { class: 'sec', on: { click: guard(box, async () => { await api('PATCH', '/apikeys/' + x.id, { disabled: !x.disabled }); await load(); }) } }, x.disabled ? 'Enable' : 'Disable'),
         h('button', { class: 'danger', on: { click: guard(box, async () => { if (confirm('Delete key ' + x.name + '?')) { await api('DELETE', '/apikeys/' + x.id); await load(); } }) } }, 'Delete')))))));
   }
-  main.replaceChildren(box, h('div', { class: 'card' }, h('h3', {}, 'API keys (for your platforms to call the REST API: Authorization: Bearer <key>)'),
-    h('p', { class: 'mut' }, 'A leaked key can create clients and change where a client\'s mail goes. Limit it to the address your platform calls from, and cap how many changes it can make per hour. An alert (see Alerts) fires when one key changes the destinations of many existing clients.'),
+  main.replaceChildren(box, h('div', { class: 'card' }, h('h3', {}, 'API keys (for your sending systems to call the REST API: Authorization: Bearer <key>)'),
+    h('p', { class: 'mut' }, 'A leaked key can create clients and change where a client\'s mail goes. Limit it to the address your sending system calls from, and cap how many changes it can make per hour. An alert (see Alerts) fires when one key changes the destinations of many existing clients.'),
     h('div', { class: 'row' }, h('label', {}, 'Name', n), h('label', {}, 'Role', role), h('label', {}, 'Allowed from (IPs / CIDRs)', ips), h('label', {}, 'Changes per hour (0 = no limit)', lim),
       h('button', { on: { click: guard(box, async () => { const r = await api('POST', '/apikeys', { name: n.value, role: role.value, allowed_ips: ips.value, write_per_hour: parseInt(lim.value, 10) }); box.replaceChildren(secretBox('API key', [['key', r.key]])); n.value = ips.value = ''; await load(); }) } }, 'Create'))), card);
   await load();
