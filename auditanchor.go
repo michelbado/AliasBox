@@ -141,10 +141,20 @@ func anchorWitnessMAC(key []byte, n int64, lineHash string) string {
 	return macKeyedFromString(key, fmt.Sprintf("anchor:%d:%s", n, lineHash))
 }
 
+// anchorMem is what this running process last wrote: if the database later holds less, somebody removed or rolled back the record.
+type anchorMem struct {
+	mu   sync.Mutex
+	n    int64
+	line string
+}
+
 func (a *App) recordAnchorWitness(n int64, lineHash string) {
 	if len(a.audit.key) == 0 {
 		return
 	}
+	a.anchorMem.mu.Lock()
+	a.anchorMem.n, a.anchorMem.line = n, lineHash
+	a.anchorMem.mu.Unlock()
 	for k, v := range map[string]string{metaAnchorN: strconv.FormatInt(n, 10), metaAnchorLine: lineHash, metaAnchorMAC: anchorWitnessMAC(a.audit.key, n, lineHash)} {
 		a.db.w.Exec(`INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
 	}
@@ -165,15 +175,24 @@ func (a *App) verifyAuditAnchors() anchorVerify {
 	}
 	// the witness says how many lines the file must hold, and which one is the newest
 	if len(a.audit.key) > 0 {
-		wn, _ := strconv.ParseInt(a.db.metaGet(metaAnchorN), 10, 64)
+		rawN := a.db.metaGet(metaAnchorN)
+		wn, _ := strconv.ParseInt(rawN, 10, 64)
 		wl, wm := a.db.metaGet(metaAnchorLine), a.db.metaGet(metaAnchorMAC)
+		markerOK := hmac.Equal([]byte(a.db.metaGet(metaWitnessInit)), []byte(macKeyedFromString(a.audit.key, "witness_init")))
+		a.anchorMem.mu.Lock()
+		memN, memLine := a.anchorMem.n, a.anchorMem.line
+		a.anchorMem.mu.Unlock()
 		switch {
-		case wn == 0 && wl == "" && wm == "":
-			// nothing was ever anchored by this version (or the witness predates it): nothing to demand
-		case wn <= 0:
-			problem("the record of how many anchors exist is not valid")
+		case rawN == "" && wl == "" && wm == "" && (markerOK || memN > 0):
+			problem("the record of how many anchors exist was removed from the database")
+		case rawN == "" && wl == "" && wm == "":
+			// a database from before the record existed (no marker yet): nothing to demand
 		case !hmac.Equal([]byte(wm), []byte(anchorWitnessMAC(a.audit.key, wn, wl))):
 			problem("the record of how many anchors exist was changed in the database")
+		case wn < memN || (wn == memN && memN > 0 && wl != memLine):
+			problem("the record of how many anchors exist was rolled back or replaced in the database while the server was running")
+		case wn == 0:
+			// initialised, nothing anchored yet: nothing to demand
 		case int64(len(lines)) < wn:
 			problem("the anchor file holds %d anchors but it must hold at least %d: it was deleted, emptied or cut", len(lines), wn)
 		case sha256s(raws[wn-1]) != wl:

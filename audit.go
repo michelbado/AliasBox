@@ -43,6 +43,7 @@ type Auditor struct {
 
 const (
 	metaKeyedFrom    = "audit_keyed_from"
+	metaWitnessInit  = "audit_witness_init"
 	metaKeyedFromMAC = "audit_keyed_from_mac" // HMAC(key, "keyed_from:<n>"): the boundary cannot be moved without the key
 )
 
@@ -74,13 +75,21 @@ func (a *Auditor) rowVerifiesAs(id int64) (keyed, plain, exists bool) {
 	return chainMAC(a.key, prev, ts, kind, actor, ip, action, object, detail) == hash, chainHash(prev, ts, kind, actor, ip, action, object, detail) == hash, true
 }
 
-// boundaryConsistent: the entry at kf must be keyed and the one before it plain (rows that were archived cannot be asked: accepted).
-func (a *Auditor) boundaryConsistent(kf int64) bool {
-	if k, _, ok := a.rowVerifiesAs(kf); ok && !k {
+// boundaryAdoptable: may an unauthenticated boundary (written by an earlier version) be adopted? Only if the chain proves it: the
+// boundary is not beyond the next entry, entry kf (when it exists) is really keyed, and entry kf-1 exists and is really plain.
+// Anything else (rows missing, a number past the end, a keyed entry before the boundary) is treated as tampering. It is also refused
+// once the database holds the anchor witness: a version that wrote that also wrote the authenticated boundary.
+func (a *Auditor) boundaryAdoptable(kf, maxID int64) bool {
+	if kf < 1 || kf > maxID+1 || a.db.metaGet(metaAnchorMAC) != "" {
 		return false
 	}
+	if kf <= maxID {
+		if k, _, ok := a.rowVerifiesAs(kf); !ok || !k {
+			return false
+		}
+	}
 	if kf > 1 {
-		if _, p, ok := a.rowVerifiesAs(kf - 1); ok && !p {
+		if _, p, ok := a.rowVerifiesAs(kf - 1); !ok || !p {
 			return false
 		}
 	}
@@ -120,7 +129,7 @@ func newAuditor(db *DB, key []byte) (*Auditor, error) {
 		switch {
 		case kf != 0 && hmac.Equal([]byte(mac), []byte(macKeyedFrom(key, kf))):
 			// the boundary is authentic
-		case kf != 0 && mac == "" && a.boundaryConsistent(kf):
+		case kf != 0 && mac == "" && a.boundaryAdoptable(kf, maxID):
 			// a database upgraded by an earlier version, before the boundary was authenticated: adopt it, the chain agrees with it
 			if err := setMeta(kf); err != nil {
 				return nil, err
@@ -149,6 +158,16 @@ func newAuditor(db *DB, key []byte) (*Auditor, error) {
 			upgraded = maxID > 0
 		}
 		a.keyedFrom = kf
+		// the record of how many anchors exist is initialised (n=0) the first time, together with a marker that says it exists: a
+		// record that is missing while the marker is there was deleted (auditanchor.go)
+		if !hmac.Equal([]byte(db.metaGet(metaWitnessInit)), []byte(macKeyedFromString(key, "witness_init"))) {
+			if db.metaGet(metaAnchorN) == "" && db.metaGet(metaAnchorLine) == "" && db.metaGet(metaAnchorMAC) == "" {
+				for k, v := range map[string]string{metaAnchorN: "0", metaAnchorLine: "", metaAnchorMAC: anchorWitnessMAC(key, 0, "")} {
+					db.w.Exec(`INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
+				}
+			}
+			db.w.Exec(`INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, metaWitnessInit, macKeyedFromString(key, "witness_init"))
+		}
 	}
 	if problem != "" {
 		a.boundary = problem

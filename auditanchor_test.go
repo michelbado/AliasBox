@@ -442,7 +442,7 @@ func TestKeyedBoundaryCannotBeMovedOrRemoved(t *testing.T) {
 	// e) an upgrade from the version before the boundary was authenticated: value but no MAC; adopted only if the chain agrees
 	e, _ := anchorApp(t)
 	logN(e, 6, "e")
-	e.db.w.Exec(`DELETE FROM meta WHERE k=?`, metaKeyedFromMAC)
+	e.db.w.Exec(`DELETE FROM meta WHERE k IN (?,?,?,?,?)`, metaKeyedFromMAC, metaAnchorN, metaAnchorLine, metaAnchorMAC, metaWitnessInit) // what an earlier version left behind
 	ne := restart(t, e)
 	if v, _ := ne.Verify(); !v.OK {
 		t.Fatalf("a consistent boundary without a MAC is adopted: %+v", v)
@@ -452,7 +452,7 @@ func TestKeyedBoundaryCannotBeMovedOrRemoved(t *testing.T) {
 	}
 	f, _ := anchorApp(t)
 	logN(f, 6, "f")
-	f.db.w.Exec(`DELETE FROM meta WHERE k=?`, metaKeyedFromMAC)
+	f.db.w.Exec(`DELETE FROM meta WHERE k IN (?,?,?,?,?)`, metaKeyedFromMAC, metaAnchorN, metaAnchorLine, metaAnchorMAC, metaWitnessInit)
 	f.db.w.Exec(`UPDATE meta SET v='4' WHERE k=?`, metaKeyedFrom) // inconsistent: entry 4 is keyed but entry 3 is too
 	nf := restart(t, f)
 	if v, _ := nf.Verify(); v.OK {
@@ -589,4 +589,84 @@ func TestArchiveRowsCannotChooseTheirOwnHashAlgorithmOrSequence(t *testing.T) {
 	if auditRows(b) != 19 {
 		t.Fatal("nothing may be deleted")
 	}
+}
+
+// B-040 review: an unauthenticated boundary is adopted only when the chain proves it.
+func TestBoundaryAdoptionIsStrict(t *testing.T) {
+	legacy := func(a *App) { // the state an earlier version left: a boundary value, no MAC, no anchor record
+		a.db.w.Exec(`DELETE FROM meta WHERE k IN (?,?,?,?)`, metaKeyedFromMAC, metaAnchorN, metaAnchorLine, metaAnchorMAC)
+		a.db.w.Exec(`DELETE FROM meta WHERE k=?`, metaWitnessInit)
+	}
+	refused := func(name string, setup func(a *App)) {
+		a, _ := anchorApp(t)
+		logN(a, 6, "s")
+		legacy(a)
+		setup(a)
+		na := restart(t, a)
+		if v, _ := na.Verify(); v.OK {
+			t.Errorf("%s: must not be adopted: %+v", name, v)
+		}
+	}
+	refused("a boundary far beyond the last entry", func(a *App) { a.db.w.Exec(`UPDATE meta SET v='500' WHERE k=?`, metaKeyedFrom) })
+	refused("a boundary right after the last entry while the last entries are keyed", func(a *App) { a.db.w.Exec(`UPDATE meta SET v='7' WHERE k=?`, metaKeyedFrom) })
+	refused("a boundary of zero", func(a *App) { a.db.w.Exec(`UPDATE meta SET v='0' WHERE k=?`, metaKeyedFrom) })
+	// the earlier entries are keyed-looking: the entry before the boundary must be plain
+	refused("a boundary whose previous entry is not plain", func(a *App) { a.db.w.Exec(`UPDATE meta SET v='3' WHERE k=?`, metaKeyedFrom) })
+	// once the anchor record exists, no boundary without its MAC is adopted (a version that wrote the record wrote the MAC too)
+	a, _ := anchorApp(t)
+	logN(a, 6, "z")
+	a.writeAuditAnchor(time.Now())
+	a.db.w.Exec(`DELETE FROM meta WHERE k=?`, metaKeyedFromMAC)
+	if v, _ := restart(t, a).Verify(); v.OK {
+		t.Fatalf("a missing boundary MAC next to an anchor record must not be adopted: %+v", v)
+	}
+}
+
+// B-040 review: the record of how many anchors exist cannot be removed or rolled back without being noticed.
+func TestAnchorRecordRemovalAndRollbackAreDetected(t *testing.T) {
+	has := func(a *App, want string) {
+		t.Helper()
+		v := a.verifyAuditAnchors()
+		if v.OK || !strings.Contains(strings.Join(v.Problems, " "), want) {
+			t.Fatalf("want a problem containing %q, got %+v", want, v)
+		}
+	}
+	mk := func() *App {
+		a, _ := anchorApp(t)
+		for i := 0; i < 3; i++ {
+			logN(a, 2, "q")
+			a.writeAuditAnchor(time.Now().Add(time.Duration(i) * time.Hour))
+		}
+		return a
+	}
+	// a fresh database: initialised, nothing anchored, fine
+	f, _ := anchorApp(t)
+	if v := f.verifyAuditAnchors(); !v.OK {
+		t.Fatalf("a fresh database: %+v", v)
+	}
+	// the record deleted, marker still there
+	a := mk()
+	a.db.w.Exec(`DELETE FROM meta WHERE k IN (?,?,?)`, metaAnchorN, metaAnchorLine, metaAnchorMAC)
+	has(a, "was removed from the database")
+	// the record deleted and the anchor file deleted with it
+	os.Remove(a.cfg.AuditAnchorFile)
+	has(a, "was removed from the database")
+	// the record AND the marker deleted while the server keeps running: the process still remembers
+	b := mk()
+	b.db.w.Exec(`DELETE FROM meta WHERE k IN (?,?,?,?)`, metaAnchorN, metaAnchorLine, metaAnchorMAC, metaWitnessInit)
+	os.Remove(b.cfg.AuditAnchorFile)
+	has(b, "was removed from the database")
+	// a rollback: an older (valid) record is put back together with the matching shorter anchor file
+	c, _ := anchorApp(t)
+	logN(c, 2, "r1")
+	c.writeAuditAnchor(time.Now())
+	old := map[string]string{metaAnchorN: c.db.metaGet(metaAnchorN), metaAnchorLine: c.db.metaGet(metaAnchorLine), metaAnchorMAC: c.db.metaGet(metaAnchorMAC)}
+	oldFile, _ := os.ReadFile(c.cfg.AuditAnchorFile)
+	logN(c, 2, "r2")
+	c.writeAuditAnchor(time.Now().Add(time.Hour))
+	for k, v := range old {
+		c.db.w.Exec(`UPDATE meta SET v=? WHERE k=?`, v, k)
+	}
+	os.WriteFile(c.cfg.AuditAnchorFile, oldFile, 0o640)
+	has(c, "rolled back or replaced")
 }

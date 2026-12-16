@@ -43,6 +43,7 @@ type App struct {
 	alertOnce    sync.Once
 	alertEng     *alertEngine      // alert watcher state (alerts.go)
 	abuse        abuseStore        // per-source rate counters (abuse.go)
+	anchorMem    anchorMem         // what this process last wrote as the anchor record (auditanchor.go)
 	auditCheck   auditCheckState   // result of the audit chain / anchor self-check (auditanchor.go)
 	auditArchive auditArchiveState // retention of the admin audit log (auditretention.go)
 	logIdx       logIndexState     // search index of closed log files (logindex.go)
